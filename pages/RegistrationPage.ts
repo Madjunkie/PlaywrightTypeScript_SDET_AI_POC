@@ -1,8 +1,10 @@
 import { Page, Locator } from '@playwright/test';
+import { PlaywrightActions } from '../utils/actions/PlaywrightActions';
 import { AccountSuccessPage } from './AccountSuccessPage';
 
 export class RegistrationPage {
     private readonly page: Page;
+    private readonly actions: PlaywrightActions;
 
     // Locators
     private readonly txtFirstName: Locator;
@@ -17,6 +19,7 @@ export class RegistrationPage {
 
     constructor(page: Page) {
         this.page = page;
+        this.actions = new PlaywrightActions(page);
 
         // Initialize locators with CSS selectors
         this.txtFirstName = page.locator('#input-firstname');
@@ -43,14 +46,14 @@ export class RegistrationPage {
         password: string;
     }): Promise<AccountSuccessPage> {
         try {
-            await this.txtFirstName.fill(customer.firstName);
-            await this.txtLastName.fill(customer.lastName);
-            await this.txtEmail.fill(customer.email);
-            await this.txtTelephone.fill(customer.telephone);
-            await this.txtPassword.fill(customer.password);
-            await this.txtPasswordConfirm.fill(customer.password);
-            await this.chkPrivacyPolicy.check();
-            await this.btnContinue.click();
+            await this.actions.fill(this.txtFirstName, customer.firstName);
+            await this.actions.fill(this.txtLastName, customer.lastName);
+            await this.actions.fill(this.txtEmail, customer.email);
+            await this.actions.fill(this.txtTelephone, customer.telephone);
+            await this.actions.fill(this.txtPassword, customer.password);
+            await this.actions.fill(this.txtPasswordConfirm, customer.password);
+            await this.actions.check(this.chkPrivacyPolicy);
+            await this.actions.click(this.btnContinue);
             return new AccountSuccessPage(this.page);
         } catch (error) {
             console.log(`Error completing registration: ${error}`);
@@ -64,7 +67,7 @@ export class RegistrationPage {
      */
     async isRegistrationPageExists(): Promise<boolean> {
         try {
-            await this.lblRegisterAccount.waitFor({ state: 'visible', timeout: 5000 });
+            await this.actions.waitForLocator(this.lblRegisterAccount, { state: 'visible', timeout: 5000 });
             return true;
         } catch (error) {
             console.log(`Error checking registration page: ${error}`);

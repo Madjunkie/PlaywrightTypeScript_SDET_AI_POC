@@ -1,7 +1,9 @@
 import { Page, Locator } from '@playwright/test';
+import { PlaywrightActions } from '../utils/actions/PlaywrightActions';
 
 export class ProductPage {
     private readonly page: Page;
+    private readonly actions: PlaywrightActions;
 
     // Locators
     private readonly lblProductName: Locator;
@@ -11,6 +13,7 @@ export class ProductPage {
 
     constructor(page: Page) {
         this.page = page;
+        this.actions = new PlaywrightActions(page);
 
         // Initialize locators with CSS selectors
         this.lblProductName = page.locator('#content h1');
@@ -25,7 +28,7 @@ export class ProductPage {
      */
     async isProductPageExists(): Promise<boolean> {
         try {
-            await this.btnAddToCart.waitFor({ state: 'visible', timeout: 5000 });
+            await this.actions.waitForLocator(this.btnAddToCart, { state: 'visible', timeout: 5000 });
             return true;
         } catch (error) {
             console.log(`Error checking product page: ${error}`);
@@ -46,14 +49,14 @@ export class ProductPage {
      * @param quantity - Quantity to set
      */
     async setQuantity(quantity: string): Promise<void> {
-        await this.txtQuantity.fill(quantity);
+        await this.actions.fill(this.txtQuantity, quantity);
     }
 
     /**
      * Adds the product to the shopping cart
      */
     async clickAddToCart(): Promise<void> {
-        await this.btnAddToCart.click();
+        await this.actions.click(this.btnAddToCart);
     }
 
     /**

@@ -1,5 +1,6 @@
 import { test as base } from '@playwright/test';
 import dotenv from 'dotenv';
+import { PlaywrightActions } from '../utils/actions/PlaywrightActions';
 import { HomePage } from '../pages/HomePage';
 import { RegistrationPage } from '../pages/RegistrationPage';
 import { AccountSuccessPage } from '../pages/AccountSuccessPage';
@@ -15,6 +16,7 @@ dotenv.config();
 const APP_URL = process.env.WEB_APP_URL || 'https://naveenautomationlabs.com/opencart/';
 
 type PageFixtures = {
+    actions: PlaywrightActions;
     homePage: HomePage;
     registrationPage: RegistrationPage;
     accountSuccessPage: AccountSuccessPage;
@@ -27,6 +29,9 @@ type PageFixtures = {
 };
 
 export const test = base.extend<PageFixtures>({
+    actions: async ({ page }, use) => {
+        await use(new PlaywrightActions(page));
+    },
     homePage: async ({ page }, use) => {
         await page.goto(APP_URL);
         await use(new HomePage(page));

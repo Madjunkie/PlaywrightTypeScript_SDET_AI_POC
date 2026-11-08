@@ -1,8 +1,10 @@
 import { Page, Locator } from '@playwright/test';
+import { PlaywrightActions } from '../utils/actions/PlaywrightActions';
 import { ProductPage } from './ProductPage';
 
 export class SearchResultsPage {
     private readonly page: Page;
+    private readonly actions: PlaywrightActions;
 
     // Locators
     private readonly lblSearchCriteria: Locator;
@@ -10,6 +12,7 @@ export class SearchResultsPage {
 
     constructor(page: Page) {
         this.page = page;
+        this.actions = new PlaywrightActions(page);
 
         // Initialize locators with CSS selectors
         this.lblSearchCriteria = page.locator('#content').getByRole('heading', { name: 'Products meeting the search criteria' });
@@ -22,7 +25,7 @@ export class SearchResultsPage {
      */
     async isSearchResultsPageExists(): Promise<boolean> {
         try {
-            await this.lblSearchCriteria.waitFor({ state: 'visible', timeout: 5000 });
+            await this.actions.waitForLocator(this.lblSearchCriteria, { state: 'visible', timeout: 5000 });
             return true;
         } catch (error) {
             console.log(`Error checking search results page: ${error}`);
@@ -45,7 +48,7 @@ export class SearchResultsPage {
      * @returns Promise<ProductPage> - Instance of the product details page
      */
     async openProduct(productName: string): Promise<ProductPage> {
-        await this.page.locator('.product-thumb h4').getByRole('link', { name: productName, exact: true }).click();
+        await this.actions.click(this.page.locator('.product-thumb h4').getByRole('link', { name: productName, exact: true }));
         return new ProductPage(this.page);
     }
 }

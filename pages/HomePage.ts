@@ -1,4 +1,5 @@
 import { Page, Locator } from '@playwright/test';
+import { PlaywrightActions } from '../utils/actions/PlaywrightActions';
 import { RegistrationPage } from './RegistrationPage';
 import { LoginPage } from './LoginPage';
 import { LogoutPage } from './LogoutPage';
@@ -7,6 +8,7 @@ import { ShoppingCartPage } from './ShoppingCartPage';
 
 export class HomePage {
     private readonly page: Page;
+    private readonly actions: PlaywrightActions;
 
     // Locators
     private readonly lnkMyAccount: Locator;
@@ -21,6 +23,7 @@ export class HomePage {
 
     constructor(page: Page) {
         this.page = page;
+        this.actions = new PlaywrightActions(page);
 
         // Initialize locators with CSS selectors
         this.lnkMyAccount = page.locator('#top-links a.dropdown-toggle');
@@ -38,7 +41,7 @@ export class HomePage {
      * Opens the My Account dropdown menu in the header
      */
     async clickMyAccount(): Promise<void> {
-        await this.lnkMyAccount.click();
+        await this.actions.click(this.lnkMyAccount);
     }
 
     /**
@@ -46,7 +49,7 @@ export class HomePage {
      * @returns Promise<RegistrationPage> - Instance of the registration page
      */
     async clickRegister(): Promise<RegistrationPage> {
-        await this.lnkRegister.click();
+        await this.actions.click(this.lnkRegister);
         return new RegistrationPage(this.page);
     }
 
@@ -55,7 +58,7 @@ export class HomePage {
      * @returns Promise<LoginPage> - Instance of the login page
      */
     async clickLogin(): Promise<LoginPage> {
-        await this.lnkLogin.click();
+        await this.actions.click(this.lnkLogin);
         return new LoginPage(this.page);
     }
 
@@ -64,7 +67,7 @@ export class HomePage {
      * @returns Promise<LogoutPage> - Instance of the logout page
      */
     async clickLogout(): Promise<LogoutPage> {
-        await this.lnkLogout.click();
+        await this.actions.click(this.lnkLogout);
         return new LogoutPage(this.page);
     }
 
@@ -74,8 +77,8 @@ export class HomePage {
      * @returns Promise<SearchResultsPage> - Instance of the search results page
      */
     async searchProduct(productName: string): Promise<SearchResultsPage> {
-        await this.txtSearch.fill(productName);
-        await this.btnSearch.click();
+        await this.actions.fill(this.txtSearch, productName);
+        await this.actions.click(this.btnSearch);
         return new SearchResultsPage(this.page);
     }
 
@@ -84,8 +87,8 @@ export class HomePage {
      * @returns Promise<ShoppingCartPage> - Instance of the shopping cart page
      */
     async clickShoppingCart(): Promise<ShoppingCartPage> {
-        await this.btnCart.click();
-        await this.lnkViewCart.click();
+        await this.actions.click(this.btnCart);
+        await this.actions.click(this.lnkViewCart);
         return new ShoppingCartPage(this.page);
     }
 
@@ -95,7 +98,7 @@ export class HomePage {
      */
     async isHomePageExists(): Promise<boolean> {
         try {
-            await this.pnlHome.waitFor({ state: 'visible', timeout: 5000 });
+            await this.actions.waitForLocator(this.pnlHome, { state: 'visible', timeout: 5000 });
             return true;
         } catch (error) {
             console.log(`Error checking home page: ${error}`);

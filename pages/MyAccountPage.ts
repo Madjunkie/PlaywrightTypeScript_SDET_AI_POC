@@ -1,13 +1,16 @@
 import { Page, Locator } from '@playwright/test';
+import { PlaywrightActions } from '../utils/actions/PlaywrightActions';
 
 export class MyAccountPage {
     private readonly page: Page;
+    private readonly actions: PlaywrightActions;
 
     // Locators
     private readonly lblMyAccount: Locator;
 
     constructor(page: Page) {
         this.page = page;
+        this.actions = new PlaywrightActions(page);
 
         // Initialize locators with CSS selectors
         this.lblMyAccount = page.locator('#content').getByRole('heading', { name: 'My Account' });
@@ -19,7 +22,7 @@ export class MyAccountPage {
      */
     async isMyAccountPageExists(): Promise<boolean> {
         try {
-            await this.lblMyAccount.waitFor({ state: 'visible', timeout: 5000 });
+            await this.actions.waitForLocator(this.lblMyAccount, { state: 'visible', timeout: 5000 });
             return true;
         } catch (error) {
             console.log(`Error checking My Account page: ${error}`);

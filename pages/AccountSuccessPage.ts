@@ -1,8 +1,10 @@
 import { Page, Locator } from '@playwright/test';
+import { PlaywrightActions } from '../utils/actions/PlaywrightActions';
 import { MyAccountPage } from './MyAccountPage';
 
 export class AccountSuccessPage {
     private readonly page: Page;
+    private readonly actions: PlaywrightActions;
 
     // Locators
     private readonly lblAccountCreated: Locator;
@@ -10,6 +12,7 @@ export class AccountSuccessPage {
 
     constructor(page: Page) {
         this.page = page;
+        this.actions = new PlaywrightActions(page);
 
         // Initialize locators with CSS selectors
         this.lblAccountCreated = page.locator('#content').getByRole('heading', { name: 'Your Account Has Been Created!' });
@@ -22,7 +25,7 @@ export class AccountSuccessPage {
      */
     async isAccountSuccessPageExists(): Promise<boolean> {
         try {
-            await this.lblAccountCreated.waitFor({ state: 'visible', timeout: 5000 });
+            await this.actions.waitForLocator(this.lblAccountCreated, { state: 'visible', timeout: 5000 });
             return true;
         } catch (error) {
             console.log(`Error checking account success page: ${error}`);
@@ -43,7 +46,7 @@ export class AccountSuccessPage {
      * @returns Promise<MyAccountPage> - Instance of the My Account page
      */
     async clickContinue(): Promise<MyAccountPage> {
-        await this.btnContinue.click();
+        await this.actions.click(this.btnContinue);
         return new MyAccountPage(this.page);
     }
 }

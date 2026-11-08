@@ -1,7 +1,9 @@
 import { Page, Locator } from '@playwright/test';
+import { PlaywrightActions } from '../utils/actions/PlaywrightActions';
 
 export class LoginPage {
     private readonly page: Page;
+    private readonly actions: PlaywrightActions;
 
     // Locators
     private readonly txtEmail: Locator;
@@ -12,6 +14,7 @@ export class LoginPage {
 
     constructor(page: Page) {
         this.page = page;
+        this.actions = new PlaywrightActions(page);
 
         // Initialize locators with CSS selectors
         this.txtEmail = page.locator('#input-email');
@@ -27,9 +30,9 @@ export class LoginPage {
      * @param password - User password
      */
     async login(email: string, password: string): Promise<void> {
-        await this.txtEmail.fill(email);
-        await this.txtPassword.fill(password);
-        await this.btnLogin.click();
+        await this.actions.fill(this.txtEmail, email);
+        await this.actions.fill(this.txtPassword, password);
+        await this.actions.click(this.btnLogin);
     }
 
     /**
@@ -38,7 +41,7 @@ export class LoginPage {
      */
     async isLoginPageExists(): Promise<boolean> {
         try {
-            await this.lblReturningCustomer.waitFor({ state: 'visible', timeout: 5000 });
+            await this.actions.waitForLocator(this.lblReturningCustomer, { state: 'visible', timeout: 5000 });
             return true;
         } catch (error) {
             console.log(`Error checking login page: ${error}`);

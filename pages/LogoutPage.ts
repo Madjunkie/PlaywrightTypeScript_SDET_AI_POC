@@ -1,8 +1,10 @@
 import { Page, Locator } from '@playwright/test';
+import { PlaywrightActions } from '../utils/actions/PlaywrightActions';
 import { HomePage } from './HomePage';
 
 export class LogoutPage {
     private readonly page: Page;
+    private readonly actions: PlaywrightActions;
 
     // Locators
     private readonly lblAccountLogout: Locator;
@@ -11,6 +13,7 @@ export class LogoutPage {
 
     constructor(page: Page) {
         this.page = page;
+        this.actions = new PlaywrightActions(page);
 
         // Initialize locators with CSS selectors
         this.lblAccountLogout = page.locator('#content').getByRole('heading', { name: 'Account Logout' });
@@ -24,7 +27,7 @@ export class LogoutPage {
      */
     async isLogoutPageExists(): Promise<boolean> {
         try {
-            await this.lblAccountLogout.waitFor({ state: 'visible', timeout: 5000 });
+            await this.actions.waitForLocator(this.lblAccountLogout, { state: 'visible', timeout: 5000 });
             return true;
         } catch (error) {
             console.log(`Error checking logout page: ${error}`);
@@ -45,7 +48,7 @@ export class LogoutPage {
      * @returns Promise<HomePage> - Instance of the home page
      */
     async clickContinue(): Promise<HomePage> {
-        await this.btnContinue.click();
+        await this.actions.click(this.btnContinue);
         return new HomePage(this.page);
     }
 }

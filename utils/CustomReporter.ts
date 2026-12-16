@@ -1,7 +1,6 @@
 /**
  * Custom Reporter for Playwright
- * @author Pavan @SDET-QA
- * @website https://pavanonlinetrainings.com
+ * @author Madhukaran Reddy
  * @version 1.0.0
  * @description Custom HTML Reporter for Playwright Test Automation Framework
  */
@@ -38,11 +37,17 @@ interface TestData {
     title: string;
     fullTitle: string;
     file: string;
+    fileName: string;
+    line: number;
     describePath: string[];
     location: string;
     duration: number;
     status: 'passed' | 'failed' | 'skipped' | 'timedOut';
     retry: number;
+    flaky: boolean;
+    running?: boolean;
+    startedAt: number;
+    endedAt: number;
     screenshots: { name: string; path: string }[];
     steps: StepData[];
     video?: string;
@@ -127,7 +132,31 @@ class CustomReporter implements Reporter {
     private testStepCounterMap: Map<string, number> = new Map();
     private testCounter: number = 0;
     private runningTests: Map<string, TestData> = new Map();
-    private completedTestIds: Set<string> = new Set();
+    private testResultIndex: Map<string, number> = new Map();
+    private runStatus: string = 'running';
+    private activeProjectName: string = '';
+
+    private getDescribePath(test: TestCase): string[] {
+        const titlePath = test.titlePath();
+        return titlePath.length > 3 ? titlePath.slice(3, -1) : [];
+    }
+
+    private getTestTags(test: TestCase): string[] {
+        const tags = new Set<string>();
+        for (const raw of test.tags || []) {
+            const value = raw.trim();
+            if (value) tags.add(value.startsWith('@') ? value : `@${value}`);
+        }
+        for (const match of test.title.match(/@[\w-]+/g) || []) {
+            tags.add(match);
+        }
+        return Array.from(tags);
+    }
+
+    private getDisplayTitle(title: string): string {
+        const stripped = title.replace(/(\s+@[\w-]+)+\s*$/g, '').trim();
+        return stripped || title;
+    }
 
     onBegin(config: FullConfig, suite: Suite): void {
         const now = new Date();
@@ -157,38 +186,45 @@ class CustomReporter implements Reporter {
         console.log(`📡 Real-time report: ${this.outputFile}`);
     }
 
-    onTestBegin(test: TestCase): void {
+    onTestBegin(test: TestCase, result: TestResult): void {
         this.testStepsMap.set(test.id, []);
         this.testStartTimeMap.set(test.id, Date.now());
         this.testStepCounterMap.set(test.id, 0);
         this.testCounter++;
 
-        const testFile = test.location.file.split('/').pop() || '';
-        console.log(`\n▶️  STARTING: ${test.title}`);
-        console.log(`   📁 File: ${testFile}`);
-        console.log(`   📍 Suite: ${test.parent.title}`);
-        console.log('   ─────────────────────────────────────────────────────');
-
-        const describePath: string[] = [];
-        let parent: { title: string; parent?: unknown } | undefined = test.parent;
-        while (parent && parent.title) {
-            describePath.unshift(parent.title);
-            parent = parent.parent as { title: string; parent?: unknown } | undefined;
+        const titlePath = test.titlePath();
+        if (!this.activeProjectName && titlePath[1]) {
+            this.activeProjectName = titlePath[1];
         }
+
+        const describePath = this.getDescribePath(test);
+        const fileName = path.basename(test.location.file);
+        const retryLabel = result?.retry ? ` (retry #${result.retry})` : '';
+
+        console.log(`\n▶️  STARTING: ${test.title}${retryLabel}`);
+        console.log(`   📁 File: ${fileName}:${test.location.line}`);
+        console.log(`   📍 Suite: ${describePath.join(' › ') || '—'}`);
+        console.log('   ─────────────────────────────────────────────────────');
 
         this.runningTests.set(test.id, {
             id: `running-${test.id}`,
             title: test.title,
             fullTitle: [...describePath, test.title].join(' › '),
             file: test.location.file,
+            fileName: fileName,
+            line: test.location.line,
             describePath: describePath,
-            location: `${test.location.file}:${test.location.line}`,
+            location: `${fileName}:${test.location.line}`,
             duration: 0,
             status: 'passed',
-            retry: 0,
+            retry: result?.retry || 0,
+            flaky: false,
+            running: true,
+            startedAt: this.testStartTimeMap.get(test.id) || Date.now(),
+            endedAt: 0,
             screenshots: [],
             steps: [],
-            tags: test.tags || [],
+            tags: this.getTestTags(test),
         });
 
         this.updateReportRealTime();
@@ -242,32 +278,27 @@ class CustomReporter implements Reporter {
     }
 
     onTestEnd(test: TestCase, result: TestResult): void {
-        this.suiteStats.total++;
-
         let status: 'passed' | 'failed' | 'skipped' | 'timedOut' = 'passed';
         let statusIcon = '✅';
         if (result.status === 'passed') {
-            this.suiteStats.passed++;
             status = 'passed';
             statusIcon = '✅';
         } else if (result.status === 'failed' || result.status === 'timedOut') {
-            this.suiteStats.failed++;
             status = result.status === 'timedOut' ? 'timedOut' : 'failed';
             statusIcon = '❌';
         } else {
-            this.suiteStats.skipped++;
             status = 'skipped';
             statusIcon = '⏭️';
         }
 
         const testTime = this.formatDuration(result.duration);
+        const retryLabel = result.retry ? ` (retry #${result.retry})` : '';
 
         console.log('   ─────────────────────────────────────────────────────');
-        console.log(`   ${statusIcon} RESULT: ${status.toUpperCase()} | Duration: ${testTime}`);
+        console.log(`   ${statusIcon} RESULT: ${status.toUpperCase()}${retryLabel} | Duration: ${testTime}`);
         if (result.error) {
             console.log(`   ⚠️  Error: ${result.error.message?.substring(0, 80)}...`);
         }
-        console.log(`\n   📊 Running Total: ✅ ${this.suiteStats.passed} | ❌ ${this.suiteStats.failed} | ⏭️ ${this.suiteStats.skipped}`);
 
         const currentTestSteps = this.testStepsMap.get(test.id) || [];
         this.associateLogsWithSteps(test, result, currentTestSteps);
@@ -358,62 +389,94 @@ class CustomReporter implements Reporter {
             }
         }
 
-        const describePath: string[] = [];
-        let parent: Suite | undefined = test.parent;
-        while (parent) {
-            if (parent.title) {
-                describePath.unshift(parent.title);
-            }
-            parent = parent.parent;
-        }
-
-        const tagMatches = test.title.match(/@\w+/g) || [];
+        const describePath = this.getDescribePath(test);
+        const fileName = path.basename(test.location.file);
+        const startedAt = this.testStartTimeMap.get(test.id) ?? Date.now() - result.duration;
+        const endedAt = Date.now();
+        const flaky = status === 'passed' && result.retry > 0;
 
         const testData: TestData = {
             id: `test-${test.id}`,
             title: test.title,
             fullTitle: [...describePath, test.title].join(' › '),
             file: test.location.file,
+            fileName: fileName,
+            line: test.location.line,
             describePath: describePath,
-            location: `${test.location.file.split('/').pop()}:${test.location.line}`,
+            location: `${fileName}:${test.location.line}`,
             duration: result.duration,
             status: status,
             retry: result.retry,
+            flaky: flaky,
+            startedAt: startedAt,
+            endedAt: endedAt,
             screenshots: screenshots,
             steps: [...currentTestSteps],
             video: videoPath,
             trace: tracePath,
             error: result.error?.message,
             errorStack: result.error?.stack,
-            tags: tagMatches,
+            tags: this.getTestTags(test),
         };
 
-        this.testResults.push(testData);
-
-        const fileName = test.location.file;
-        if (!this.fileGroups.has(fileName)) {
-            this.fileGroups.set(fileName, {
-                file: fileName,
-                describes: new Map(),
-                stats: { passed: 0, failed: 0, skipped: 0, total: 0 },
-            });
+        const existingIndex = this.testResultIndex.get(test.id);
+        if (existingIndex !== undefined) {
+            const previous = this.testResults[existingIndex];
+            testData.trace = testData.trace || previous.trace;
+            testData.video = testData.video || previous.video;
+            if (testData.screenshots.length === 0) testData.screenshots = previous.screenshots;
+            this.testResults[existingIndex] = testData;
+            console.log(`   🔁 Retry #${result.retry} replaces the previous attempt for: ${test.title}`);
+        } else {
+            this.testResultIndex.set(test.id, this.testResults.length);
+            this.testResults.push(testData);
         }
-        const fileGroup = this.fileGroups.get(fileName)!;
-        fileGroup.stats.total++;
-        if (status === 'passed') fileGroup.stats.passed++;
-        else if (status === 'failed' || status === 'timedOut') fileGroup.stats.failed++;
-        else fileGroup.stats.skipped++;
 
-        const describeKey = describePath.join(' › ');
-        if (!fileGroup.describes.has(describeKey)) {
-            fileGroup.describes.set(describeKey, []);
-        }
-        fileGroup.describes.get(describeKey)!.push(testData);
+        this.rebuildAggregates();
 
         this.runningTests.delete(test.id);
-        this.completedTestIds.add(test.id);
+        if (flaky) {
+            console.log(`   🟡 FLAKY: passed after ${result.retry} retr${result.retry === 1 ? 'y' : 'ies'}`);
+        }
+        console.log(`\n   📊 Running Total: ✅ ${this.suiteStats.passed} | ❌ ${this.suiteStats.failed} | ⏭️ ${this.suiteStats.skipped} | 🟡 ${this.suiteStats.flaky}`);
 
         this.updateReportRealTime();
+    }
+
+    private rebuildAggregates(): void {
+        this.suiteStats = { total: 0, passed: 0, failed: 0, skipped: 0, flaky: 0 };
+        this.fileGroups = new Map();
+
+        for (const test of this.testResults) {
+            this.suiteStats.total++;
+            if (test.status === 'passed') {
+                this.suiteStats.passed++;
+                if (test.flaky) this.suiteStats.flaky++;
+            } else if (test.status === 'failed' || test.status === 'timedOut') {
+                this.suiteStats.failed++;
+            } else {
+                this.suiteStats.skipped++;
+            }
+
+            if (!this.fileGroups.has(test.file)) {
+                this.fileGroups.set(test.file, {
+                    file: test.file,
+                    describes: new Map(),
+                    stats: { passed: 0, failed: 0, skipped: 0, total: 0 },
+                });
+            }
+            const fileGroup = this.fileGroups.get(test.file)!;
+            fileGroup.stats.total++;
+            if (test.status === 'passed') fileGroup.stats.passed++;
+            else if (test.status === 'failed' || test.status === 'timedOut') fileGroup.stats.failed++;
+            else fileGroup.stats.skipped++;
+
+            const describeKey = test.describePath.join(' › ');
+            if (!fileGroup.describes.has(describeKey)) {
+                fileGroup.describes.set(describeKey, []);
+            }
+            fileGroup.describes.get(describeKey)!.push(test);
+        }
     }
 
     private updateReportRealTime(): void {
@@ -446,12 +509,13 @@ class CustomReporter implements Reporter {
         return html;
     }
 
-    async onEnd(_result: FullResult): Promise<void> {
+    async onEnd(result: FullResult): Promise<void> {
+        this.runStatus = result.status;
         this.endTime = new Date();
         const duration = this.formatDuration(this.endTime.getTime() - this.startTime.getTime());
         const passRate = this.suiteStats.total > 0
             ? ((this.suiteStats.passed / this.suiteStats.total) * 100).toFixed(1)
-            : '0';
+            : '0.0';
 
         console.log('\n╔════════════════════════════════════════════════════════════════╗');
         console.log('║                    📊 FINAL TEST SUMMARY                        ║');
@@ -483,13 +547,33 @@ class CustomReporter implements Reporter {
     }
 
     private formatDuration(ms: number): string {
-        const seconds = Math.floor(ms / 1000);
+        if (!isFinite(ms) || ms < 0) return '0 ms';
+        if (ms < 1000) return `${Math.round(ms)} ms`;
+        const seconds = ms / 1000;
+        if (seconds < 60) return `${seconds.toFixed(2)}s`;
         const minutes = Math.floor(seconds / 60);
-        const remainingSeconds = seconds % 60;
-        if (minutes > 0) {
-            return `${minutes}m ${remainingSeconds}s`;
+        const remainingSeconds = Math.round(seconds % 60);
+        return `${minutes}m ${remainingSeconds}s`;
+    }
+
+    private formatClockTime(ms: number): string {
+        if (!ms) return '—';
+        return new Date(ms).toLocaleTimeString('en-US', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: false,
+        });
+    }
+
+    private getRunStatusInfo(): { label: string; cssClass: string } {
+        switch (this.runStatus) {
+            case 'passed': return { label: 'Passed', cssClass: 'passed' };
+            case 'failed': return { label: 'Failed', cssClass: 'failed' };
+            case 'timedOut': return { label: 'Timed Out', cssClass: 'failed' };
+            case 'interrupted': return { label: 'Interrupted', cssClass: 'skipped' };
+            default: return { label: 'In Progress', cssClass: 'running' };
         }
-        return `${remainingSeconds}s`;
     }
 
     /* ========== DASHBOARD / CHART HELPER METHODS ========== */
@@ -541,7 +625,9 @@ class CustomReporter implements Reporter {
         const durationBuckets: DurationBucket[] = bucketDefs.map((b) => ({ label: b.label, count: 0 }));
         const durationTrend: DurationTrendPoint[] = [];
 
-        this.testResults.forEach((test, index) => {
+        const completedTests = this.testResults.filter((test) => !test.running);
+
+        completedTests.forEach((test, index) => {
             // ---- Status counts ----
             if (test.status === 'passed') status.passed++;
             else if (test.status === 'failed') status.failed++;
@@ -572,7 +658,7 @@ class CustomReporter implements Reporter {
             });
         });
 
-        const total = this.testResults.length;
+        const total = completedTests.length;
         const passRate = total > 0 ? Math.round((status.passed / total) * 100) : 0;
 
         return { status, passRate, severity, durationBuckets, durationTrend };
@@ -588,9 +674,12 @@ class CustomReporter implements Reporter {
 
         return `
         <!-- ========== ANALYTICS DASHBOARD ========== -->
-        <div class="dashboard-grid">
-            <div class="dashboard-card">
-                <h3 class="dashboard-card-title">Status</h3>
+        <section class="dashboard-grid">
+            <article class="dashboard-card">
+                <div class="dashboard-card-header">
+                    <h3 class="dashboard-card-title">Test Status</h3>
+                    <span class="dashboard-card-subtitle">Outcome distribution</span>
+                </div>
                 <div class="chart-container chart-container-doughnut">
                     <canvas id="statusChart"></canvas>
                     <div id="statusChartCenter" class="chart-center-text">
@@ -598,26 +687,35 @@ class CustomReporter implements Reporter {
                         <div class="chart-center-label">Pass Rate</div>
                     </div>
                 </div>
-            </div>
-            <div class="dashboard-card">
-                <h3 class="dashboard-card-title">Severity</h3>
+            </article>
+            <article class="dashboard-card">
+                <div class="dashboard-card-header">
+                    <h3 class="dashboard-card-title">Severity Breakdown</h3>
+                    <span class="dashboard-card-subtitle">Grouped by @tag</span>
+                </div>
                 <div class="chart-container">
                     <canvas id="severityChart"></canvas>
                 </div>
-            </div>
-            <div class="dashboard-card">
-                <h3 class="dashboard-card-title">Duration</h3>
+            </article>
+            <article class="dashboard-card">
+                <div class="dashboard-card-header">
+                    <h3 class="dashboard-card-title">Duration Distribution</h3>
+                    <span class="dashboard-card-subtitle">Seconds per test</span>
+                </div>
                 <div class="chart-container">
                     <canvas id="durationChart"></canvas>
                 </div>
-            </div>
-            <div class="dashboard-card">
-                <h3 class="dashboard-card-title">Duration Trend</h3>
+            </article>
+            <article class="dashboard-card">
+                <div class="dashboard-card-header">
+                    <h3 class="dashboard-card-title">Duration Trend</h3>
+                    <span class="dashboard-card-subtitle">Execution order</span>
+                </div>
                 <div class="chart-container">
                     <canvas id="trendChart"></canvas>
                 </div>
-            </div>
-        </div>
+            </article>
+        </section>
 
         <script>
             // Single source of truth for all dashboard charts (computed server-side
@@ -641,17 +739,35 @@ class CustomReporter implements Reporter {
                     labels: ['Passed', 'Failed', 'Skipped', 'TimedOut', 'Broken', 'Unknown'],
                     datasets: [{
                         data: [s.passed, s.failed, s.skipped, s.timedOut, s.broken, s.unknown],
-                        backgroundColor: ['#4CAF50', '#FF5252', '#90A4AE', '#FF7043', '#FFD54F', '#AB47BC'],
-                        borderWidth: 0,
+                        backgroundColor: ['#10b981', '#ef4444', '#94a3b8', '#f97316', '#f59e0b', '#8b5cf6'],
+                        borderColor: '#ffffff',
+                        borderWidth: 2,
+                        hoverOffset: 4,
                     }],
                 },
                 options: {
                     responsive: true,
                     maintainAspectRatio: false,
-                    cutout: '70%',
+                    animation: { duration: 350 },
+                    cutout: '72%',
                     plugins: {
-                        legend: { position: 'right', labels: { color: '#E0E0E0', padding: 16, font: { size: 13 } } },
-                        tooltip: { enabled: true },
+                        legend: {
+                            position: 'bottom',
+                            labels: {
+                                color: '#475569',
+                                padding: 14,
+                                font: { size: 12 },
+                                usePointStyle: true,
+                                boxWidth: 8,
+                                boxHeight: 8,
+                            },
+                        },
+                        tooltip: {
+                            enabled: true,
+                            backgroundColor: '#0f172a',
+                            padding: 10,
+                            cornerRadius: 8,
+                        },
                     },
                 },
             });
@@ -672,28 +788,30 @@ class CustomReporter implements Reporter {
 
             const sev = chartData.severity;
             const labels = ['blocker', 'critical', 'normal', 'minor', 'trivial'];
+            const gridColor = 'rgba(15, 23, 42, 0.06)';
 
             chartInstances.severity = new Chart(ctx, {
                 type: 'bar',
                 data: {
-                    labels: labels,
+                    labels: labels.map(l => l.charAt(0).toUpperCase() + l.slice(1)),
                     datasets: [
-                        { label: 'Passed', data: labels.map(l => sev[l].passed), backgroundColor: '#4CAF50' },
-                        { label: 'Failed', data: labels.map(l => sev[l].failed), backgroundColor: '#FF5252' },
-                        { label: 'Skipped', data: labels.map(l => sev[l].skipped), backgroundColor: '#90A4AE' },
-                        { label: 'Broken', data: labels.map(l => sev[l].broken), backgroundColor: '#FFD54F' },
+                        { label: 'Passed', data: labels.map(l => sev[l].passed), backgroundColor: '#10b981', borderRadius: 4 },
+                        { label: 'Failed', data: labels.map(l => sev[l].failed), backgroundColor: '#ef4444', borderRadius: 4 },
+                        { label: 'Skipped', data: labels.map(l => sev[l].skipped), backgroundColor: '#94a3b8', borderRadius: 4 },
+                        { label: 'Broken', data: labels.map(l => sev[l].broken), backgroundColor: '#f59e0b', borderRadius: 4 },
                     ],
                 },
                 options: {
                     responsive: true,
                     maintainAspectRatio: false,
+                    animation: { duration: 350 },
                     scales: {
-                        x: { ticks: { color: '#E0E0E0' }, grid: { color: 'rgba(255,255,255,0.05)' } },
-                        y: { beginAtZero: true, ticks: { color: '#E0E0E0', precision: 0 }, grid: { color: 'rgba(255,255,255,0.05)' } },
+                        x: { ticks: { color: '#64748b', font: { size: 11 } }, grid: { display: false }, border: { display: false } },
+                        y: { beginAtZero: true, ticks: { color: '#64748b', precision: 0, font: { size: 11 } }, grid: { color: gridColor }, border: { display: false } },
                     },
                     plugins: {
-                        legend: { position: 'top', labels: { color: '#E0E0E0' } },
-                        tooltip: { enabled: true },
+                        legend: { position: 'top', labels: { color: '#475569', usePointStyle: true, boxWidth: 8, boxHeight: 8, font: { size: 11 } } },
+                        tooltip: { enabled: true, backgroundColor: '#0f172a', padding: 10, cornerRadius: 8 },
                     },
                 },
             });
@@ -716,20 +834,22 @@ class CustomReporter implements Reporter {
                     datasets: [{
                         label: 'Tests',
                         data: chartData.durationBuckets.map(b => b.count),
-                        backgroundColor: '#42A5F5',
+                        backgroundColor: '#3b82f6',
+                        hoverBackgroundColor: '#2563eb',
                         borderRadius: 4,
                     }],
                 },
                 options: {
                     responsive: true,
                     maintainAspectRatio: false,
+                    animation: { duration: 350 },
                     scales: {
-                        x: { ticks: { color: '#E0E0E0' }, grid: { display: false } },
-                        y: { beginAtZero: true, ticks: { color: '#E0E0E0', precision: 0 }, grid: { color: 'rgba(255,255,255,0.05)' } },
+                        x: { ticks: { color: '#64748b', font: { size: 11 } }, grid: { display: false }, border: { display: false } },
+                        y: { beginAtZero: true, ticks: { color: '#64748b', precision: 0, font: { size: 11 } }, grid: { color: 'rgba(15, 23, 42, 0.06)' }, border: { display: false } },
                     },
                     plugins: {
                         legend: { display: false },
-                        tooltip: { enabled: true },
+                        tooltip: { enabled: true, backgroundColor: '#0f172a', padding: 10, cornerRadius: 8 },
                     },
                 },
             });
@@ -752,34 +872,42 @@ class CustomReporter implements Reporter {
                     datasets: [{
                         label: 'Duration (s)',
                         data: chartData.durationTrend.map(p => p.duration),
-                        borderColor: '#42A5F5',
-                        backgroundColor: 'rgba(66, 165, 245, 0.15)',
-                        tension: 0.4,
+                        borderColor: '#6366f1',
+                        backgroundColor: 'rgba(99, 102, 241, 0.12)',
+                        tension: 0.35,
                         fill: true,
                         pointRadius: 3,
-                        pointBackgroundColor: '#42A5F5',
+                        pointHoverRadius: 5,
+                        pointBackgroundColor: '#6366f1',
+                        borderWidth: 2,
                     }],
                 },
                 options: {
                     responsive: true,
                     maintainAspectRatio: false,
+                    animation: { duration: 350 },
                     scales: {
                         x: {
-                            title: { display: true, text: 'Execution Order', color: '#E0E0E0' },
-                            ticks: { color: '#E0E0E0' },
+                            title: { display: true, text: 'Execution Order', color: '#64748b', font: { size: 11 } },
+                            ticks: { color: '#64748b', font: { size: 11 } },
                             grid: { display: false },
+                            border: { display: false },
                         },
                         y: {
-                            title: { display: true, text: 'Duration (s)', color: '#E0E0E0' },
+                            title: { display: true, text: 'Duration (s)', color: '#64748b', font: { size: 11 } },
                             beginAtZero: true,
-                            ticks: { color: '#E0E0E0' },
-                            grid: { color: 'rgba(255,255,255,0.05)' },
+                            ticks: { color: '#64748b', font: { size: 11 } },
+                            grid: { color: 'rgba(15, 23, 42, 0.06)' },
+                            border: { display: false },
                         },
                     },
                     plugins: {
                         legend: { display: false },
                         tooltip: {
                             enabled: true,
+                            backgroundColor: '#0f172a',
+                            padding: 10,
+                            cornerRadius: 8,
                             callbacks: {
                                 title: (items) => 'Test #' + items[0].label,
                                 label: (item) => chartData.durationTrend[item.dataIndex].title + ': ' + item.parsed.y + 's',
@@ -989,66 +1117,111 @@ class CustomReporter implements Reporter {
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <title>Custom Playwright Report History</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Playwright Report History</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
     <style>
-        body { font-family: 'Segoe UI', sans-serif; background: #f5f5f5; padding: 20px; }
-        .header { background: linear-gradient(135deg, #10b981 0%, #059669 100%); color: white; padding: 20px; text-align: center; margin-bottom: 20px; border-radius: 8px; }
-        .report-list { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
-        .report-item { padding: 12px; border-bottom: 1px solid #eee; display: flex; justify-content: space-between; align-items: center; }
-        .report-item:hover { background: #f0fdf4; }
-        .report-link { color: #059669; text-decoration: none; font-weight: 500; }
-        .report-link:hover { text-decoration: underline; }
-        .report-date { color: #666; font-size: 12px; }
-        .latest-badge { background: #10b981; color: white; padding: 2px 8px; border-radius: 10px; font-size: 11px; margin-left: 10px; }
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Inter', -apple-system, 'Segoe UI', sans-serif; background: #f4f6fa; color: #334155; min-height: 100vh; }
+        .hero { background: radial-gradient(1000px 360px at 12% -10%, rgba(16, 185, 129, 0.22), transparent 60%), linear-gradient(135deg, #0b1220 0%, #101c30 52%, #0f2a2a 100%); color: #fff; border-bottom: 3px solid transparent; border-image: linear-gradient(90deg, #10b981, #0ea5e9, #6366f1) 1; }
+        .hero-inner { max-width: 980px; margin: 0 auto; padding: 30px 24px; display: flex; align-items: center; gap: 16px; }
+        .mark { width: 46px; height: 46px; border-radius: 14px; display: flex; align-items: center; justify-content: center; color: #062a22; background: linear-gradient(135deg, #6ee7b7, #10b981 55%, #34d399); box-shadow: 0 8px 24px rgba(16, 185, 129, 0.35); flex-shrink: 0; }
+        .hero h1 { font-size: 22px; font-weight: 700; letter-spacing: -0.3px; }
+        .hero p { color: #9fb0c9; font-size: 13px; margin-top: 2px; }
+        .list-card { max-width: 980px; margin: 28px auto 48px; background: #fff; border: 1px solid #e5e9f2; border-radius: 14px; box-shadow: 0 10px 30px -12px rgba(15, 23, 42, 0.18); overflow: hidden; }
+        .list-head { display: flex; justify-content: space-between; align-items: center; padding: 16px 22px; border-bottom: 1px solid #e5e9f2; background: #f8fafc; }
+        .list-head h2 { font-size: 14px; font-weight: 600; color: #0f172a; }
+        .list-head span { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.7px; color: #94a3b8; }
+        .report-item { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 14px 22px; border-bottom: 1px solid #eef2f7; text-decoration: none; color: inherit; transition: background 0.15s ease; }
+        .report-item:last-child { border-bottom: none; }
+        .report-item:hover { background: #f2fbf9; }
+        .report-link { color: #0f766e; font-weight: 600; font-size: 13px; font-family: 'JetBrains Mono', ui-monospace, monospace; display: inline-flex; align-items: center; gap: 8px; }
+        .report-link::before { content: '→'; color: #94a3b8; font-family: 'Inter', sans-serif; }
+        .report-date { color: #64748b; font-size: 12px; font-variant-numeric: tabular-nums; }
+        .latest-badge { background: #d1fae5; color: #047857; padding: 2px 9px; border-radius: 999px; font-family: 'Inter', sans-serif; font-size: 10px; font-weight: 700; letter-spacing: 0.5px; text-transform: uppercase; }
     </style>
 </head>
 <body>
-    <div class="header"><h1>📊 Custom Playwright Report History</h1><p>SDET-QA - Playwright Framework</p></div>
-    <div class="report-list">
+    <header class="hero">
+        <div class="hero-inner">
+            <div class="mark" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="20" height="20"><polygon points="6 3 20 12 6 21 6 3" fill="currentColor"></polygon></svg>
+            </div>
+            <div>
+                <h1>Playwright Test Report History</h1>
+                <p>Madhukaran Reddy · Playwright Framework</p>
+            </div>
+        </div>
+    </header>
+    <main class="list-card">
+        <div class="list-head">
+            <h2>Generated Reports</h2>
+            <span>${files.length} report${files.length === 1 ? '' : 's'}</span>
+        </div>
         ${files.map((f, i) => {
             const match = f.match(/report_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})\.html/);
             const dateStr = match ? `${match[1]}-${match[2]}-${match[3]} ${match[4]}:${match[5]}:${match[6]}` : f;
-            const latestBadge = i === 0 ? '<span class="latest-badge">LATEST</span>' : '';
-            return `<div class="report-item">
-                <a href="${f}" class="report-link">${f}${latestBadge}</a>
-                <span class="report-date">${dateStr}</span>
-            </div>`;
-        }).join('\n')}
-    </div>
+            const latestBadge = i === 0 ? '<span class="latest-badge">Latest</span>' : '';
+            return `<a class="report-item" href="${f}">
+            <span class="report-link">${f}${latestBadge}</span>
+            <span class="report-date">${dateStr}</span>
+        </a>`;
+        }).join('\n        ')}
+    </main>
 </body>
 </html>`;
         fs.writeFileSync(path.join(reportDir, 'history.html'), historyHtml);
     }
 
     private generateHTML(): string {
-        const browserName = this.config.projects[0]?.name || 'chrome';
+        const browserName = this.activeProjectName || this.config.projects[0]?.name || 'chrome';
         const platform = process.platform === 'darwin' ? 'Mac' : process.platform === 'win32' ? 'Windows' : 'Linux';
+        const runInfo = this.getRunStatusInfo();
 
         return `<!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Custom Playwright Report</title>
+    <title>Playwright Test Report · ${this.runId}</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <style>
         ${this.getStyles()}
     </style>
 </head>
 <body>
-    <div class="header">
-        <h1>🎭 Playwright Automation Test Report</h1>
-        <p class="header-subtitle">Modern execution insights for every test run</p>
-    </div>
+    <header class="report-header">
+        <div class="header-inner">
+            <div class="header-brand">
+                <div class="brand-mark" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="20" height="20"><polygon points="6 3 20 12 6 21 6 3" fill="currentColor"></polygon></svg>
+                </div>
+                <div>
+                    <h1>Playwright Test Execution Report</h1>
+                    <p class="header-subtitle">Automated test run summary</p>
+                </div>
+            </div>
+            <div class="header-meta">
+                <span class="header-pill">Run ${this.runId}</span>
+                <span class="header-pill">${this.formatTime(this.startTime)}</span>
+                <span class="header-pill header-status ${runInfo.cssClass}">${runInfo.label}</span>
+            </div>
+        </div>
+    </header>
 
-    <div class="container">
+    <main class="container">
         ${this.generateMetaSection(browserName, platform)}
         ${this.generateDashboard()}
         ${this.generateSuiteStatus()}
         ${this.generateRunStatus()}
         ${this.generateFilters()}
         ${this.generateTestTable()}
-    </div>
+    </main>
 
     <div id="screenshotModal" class="modal">
         <span class="modal-close">&times;</span>
@@ -1056,7 +1229,7 @@ class CustomReporter implements Reporter {
     </div>
 
     <footer class="report-footer">
-        <p>Designed by <a href="https://pavanonlinetrainings.com" target="_blank"> Pavan</a> @ <a href="https://youtube.com/@sdetpavan/" target="_blank">SDET-QA</a></p>
+        <p>Designed by Madhukaran Reddy</p>
     </footer>
 
     <script>
@@ -1067,68 +1240,77 @@ class CustomReporter implements Reporter {
     }
 
     private generateMetaSection(browserName: string, platform: string): string {
-        const env = process.env.TEST_ENV || 'QA';
-        const totalDuration = this.endTime.getTime() - this.startTime.getTime();
+        const env = process.env.TEST_ENV || process.env.APP_ENV || 'QA';
+        const totalDuration = Math.max(0, this.endTime.getTime() - this.startTime.getTime());
         const passRate = this.suiteStats.total > 0
             ? ((this.suiteStats.passed / this.suiteStats.total) * 100).toFixed(1)
-            : '0';
+            : '0.0';
+        const executedBy = process.env.TEST_AUTHOR || 'Madhukaran Reddy';
+
+        const metaItems: string[] = [
+            `<div class="meta-item"><span class="meta-label">Environment</span><span class="env-badge">${this.escapeHtml(env.toUpperCase())}</span></div>`,
+            `<div class="meta-item"><span class="meta-label">Browser</span><span class="browser-badge">${this.escapeHtml(browserName)}</span></div>`,
+            `<div class="meta-item"><span class="meta-label">Platform</span><span class="meta-value">${platform}</span></div>`,
+            `<div class="meta-item"><span class="meta-label">Workers</span><span class="meta-value">${this.config.workers || 1}</span></div>`,
+            `<div class="meta-item"><span class="meta-label">Run ID</span><span class="meta-value mono">${this.runId}</span></div>`,
+            `<div class="meta-item"><span class="meta-label">Started</span><span class="meta-value">${this.formatTime(this.startTime)}</span></div>`,
+            `<div class="meta-item"><span class="meta-label">Executed By</span><span class="meta-value">${this.escapeHtml(executedBy)}</span></div>`,
+        ];
+
+        if (this.runStatus !== 'running') {
+            metaItems.splice(6, 0, `<div class="meta-item"><span class="meta-label">Finished</span><span class="meta-value">${this.formatTime(this.endTime)}</span></div>`);
+        }
+
+        if (process.env.GITHUB_ACTIONS === 'true') {
+            const serverUrl = (process.env.GITHUB_SERVER_URL || 'https://github.com').replace(/\/$/, '');
+            const repo = process.env.GITHUB_REPOSITORY || '';
+            const githubRunId = process.env.GITHUB_RUN_ID || '';
+            const runUrl = repo && githubRunId ? `${serverUrl}/${repo}/actions/runs/${githubRunId}` : '';
+            const branch = process.env.GITHUB_REF_NAME || '';
+            const sha = (process.env.GITHUB_SHA || '').slice(0, 7);
+
+            if (branch) metaItems.push(`<div class="meta-item"><span class="meta-label">Branch</span><span class="meta-value mono">${this.escapeHtml(branch)}</span></div>`);
+            if (sha) metaItems.push(`<div class="meta-item"><span class="meta-label">Commit</span><span class="meta-value mono">${this.escapeHtml(sha)}</span></div>`);
+            if (runUrl) metaItems.push(`<div class="meta-item"><span class="meta-label">CI Run</span><a class="meta-link" href="${this.escapeHtml(runUrl)}" target="_blank" rel="noopener">Open run ↗</a></div>`);
+        }
 
         return `
-        <!-- Stats Dashboard -->
-        <div class="stats-dashboard">
-            <div class="stat-card">
-                <div class="stat-value">${this.suiteStats.total}</div>
+        <!-- Summary Cards -->
+        <section class="stats-dashboard">
+            <div class="stat-card total">
                 <div class="stat-label">Total Tests</div>
+                <div class="stat-value">${this.suiteStats.total}</div>
             </div>
             <div class="stat-card passed">
-                <div class="stat-value">${this.suiteStats.passed}</div>
                 <div class="stat-label">Passed</div>
+                <div class="stat-value">${this.suiteStats.passed}</div>
             </div>
             <div class="stat-card failed">
-                <div class="stat-value">${this.suiteStats.failed}</div>
                 <div class="stat-label">Failed</div>
+                <div class="stat-value">${this.suiteStats.failed}</div>
+            </div>
+            <div class="stat-card flaky" title="Tests that passed only after a retry (already included in Passed)">
+                <div class="stat-label">Flaky</div>
+                <div class="stat-value">${this.suiteStats.flaky}</div>
             </div>
             <div class="stat-card skipped">
-                <div class="stat-value">${this.suiteStats.skipped}</div>
                 <div class="stat-label">Skipped</div>
+                <div class="stat-value">${this.suiteStats.skipped}</div>
             </div>
-            <div class="stat-card">
-                <div class="stat-value">${passRate}%</div>
+            <div class="stat-card rate">
                 <div class="stat-label">Pass Rate</div>
+                <div class="stat-value">${passRate}%</div>
             </div>
-            <div class="stat-card">
-                <div class="stat-value">${this.formatDuration(totalDuration)}</div>
-                <div class="stat-label">Duration</div>
+            <div class="stat-card duration">
+                <div class="stat-label">Total Duration</div>
+                <div class="stat-value stat-value-sm">${this.formatDuration(totalDuration)}</div>
             </div>
-        </div>
+        </section>
 
-        <!-- Meta Info Bar -->
-        <div class="meta-section">
-            <div class="meta-item">
-                <span class="meta-label">Environment</span>
-                <span class="env-badge">🌐 ${env.toUpperCase()}</span>
-            </div>
-            <div class="meta-item">
-                <span class="meta-label">Browser</span>
-                <span class="browser-badge">🌍 ${browserName}</span>
-            </div>
-            <div class="meta-item">
-                <span class="meta-label">Platform</span>
-                <span class="meta-value">${platform}</span>
-            </div>
-            <div class="meta-item">
-                <span class="meta-label">Workers</span>
-                <span class="meta-value">${this.config.workers || 1}</span>
-            </div>
-            <div class="meta-item">
-                <span class="meta-label">Run ID</span>
-                <span class="meta-value" style="font-family: 'JetBrains Mono', monospace; font-size: 12px;">${this.runId}</span>
-            </div>
-            <div class="meta-item">
-                <span class="meta-label">Started</span>
-                <span class="meta-value">${this.formatTime(this.startTime)}</span>
-            </div>
-        </div>`;
+        <!-- Execution Metadata -->
+        <section class="meta-section">
+            ${metaItems.join('\n            ')}
+        </section>`;
     }
 
     private generateSuiteStatus(): string {
@@ -1142,23 +1324,25 @@ class CustomReporter implements Reporter {
     }
 
     private generateFilters(): string {
+        const tags = Array.from(
+            new Set(this.testResults.flatMap(test => test.tags.map(tag => tag.toLowerCase())))
+        ).sort();
+
         return `
-        <div class="filters">
+        <section class="filters">
             <div class="filter-group">
-                <strong>🏷️ Priority:</strong>
-                <label><input type="checkbox" class="group-filter" value="all" checked onchange="filterByGroup(this)"><span>All</span></label>
-                <label><input type="checkbox" class="group-filter" value="p0" onchange="filterByGroup(this)"><span>P0</span></label>
-                <label><input type="checkbox" class="group-filter" value="p1" onchange="filterByGroup(this)"><span>P1</span></label>
-                <label><input type="checkbox" class="group-filter" value="smoke" onchange="filterByGroup(this)"><span>Smoke</span></label>
+                <span class="filter-title">Status</span>
+                <label class="filter-chip"><input type="checkbox" class="status-filter" value="all" checked onchange="filterByStatus(this)"><span>All</span></label>
+                <label class="filter-chip"><input type="checkbox" class="status-filter" value="passed" onchange="filterByStatus(this)"><span>Passed</span></label>
+                <label class="filter-chip"><input type="checkbox" class="status-filter" value="failed" onchange="filterByStatus(this)"><span>Failed</span></label>
+                <label class="filter-chip"><input type="checkbox" class="status-filter" value="skipped" onchange="filterByStatus(this)"><span>Skipped</span></label>
             </div>
             <div class="filter-group">
-                <strong>📊 Status:</strong>
-                <label><input type="checkbox" class="status-filter" value="all" checked onchange="filterByStatus(this)"><span>All</span></label>
-                <label><input type="checkbox" class="status-filter" value="passed" onchange="filterByStatus(this)"><span>✅ Passed</span></label>
-                <label><input type="checkbox" class="status-filter" value="failed" onchange="filterByStatus(this)"><span>❌ Failed</span></label>
-                <label><input type="checkbox" class="status-filter" value="skipped" onchange="filterByStatus(this)"><span>⏭️ Skipped</span></label>
+                <span class="filter-title">Tags</span>
+                <label class="filter-chip"><input type="checkbox" class="group-filter" value="all" checked onchange="filterByGroup(this)"><span>All</span></label>
+                ${tags.map(tag => `<label class="filter-chip"><input type="checkbox" class="group-filter" value="${this.escapeHtml(tag)}" onchange="filterByGroup(this)"><span>${this.escapeHtml(tag)}</span></label>`).join('\n                ')}
             </div>
-        </div>`;
+        </section>`;
     }
 
     private generateTestTable(): string {
@@ -1171,13 +1355,12 @@ class CustomReporter implements Reporter {
                     <th>S.No</th>
                     <th>Suite</th>
                     <th>Test Name</th>
-                    <th>Author</th>
-                    <th>Priority</th>
                     <th>Tags</th>
                     <th>File</th>
                     <th>Start Time</th>
                     <th>End Time</th>
                     <th>Duration</th>
+                    <th>Retries</th>
                     <th>Status</th>
                     <th>Screenshot</th>
                     <th>Video</th>
@@ -1189,48 +1372,55 @@ class CustomReporter implements Reporter {
         let serialNo = 1;
 
         for (const test of this.testResults) {
-            const statusClass = test.status === 'passed' ? 'passed' : test.status === 'failed' || test.status === 'timedOut' ? 'failed' : 'skipped';
-            const statusText = test.status === 'passed' ? 'Passed' : test.status === 'failed' || test.status === 'timedOut' ? 'Failed' : 'Skipped';
-            const duration = this.formatDuration(test.duration);
-            const tagsData = test.tags.join(',').toLowerCase();
-
-            const testGroup = test.tags.find(t => t.includes('P0') || t.includes('P1') || t.includes('P2')) ||
-                test.describePath[0] || 'E2E';
-
-            const author = process.env.TEST_AUTHOR || 'QA';
-
-            const testStartTime = new Date(this.startTime.getTime());
-            const testEndTime = new Date(testStartTime.getTime() + test.duration);
+            const isRunning = !!test.running;
+            const isFailed = test.status === 'failed' || test.status === 'timedOut';
+            const statusClass = isRunning ? 'running' : test.status === 'passed' ? 'passed' : isFailed ? 'failed' : 'skipped';
+            const statusText = isRunning
+                ? 'Running'
+                : test.status === 'passed'
+                    ? 'Passed'
+                    : isFailed
+                        ? (test.status === 'timedOut' ? 'Timed Out' : 'Failed')
+                        : 'Skipped';
+            const duration = isRunning ? '—' : this.formatDuration(test.duration);
+            const tagsData = this.escapeHtml(test.tags.join(',').toLowerCase());
+            const suiteName = test.describePath.join(' › ') || '—';
+            const retriesCell = test.retry > 0
+                ? `<span class="retry-badge">${test.retry}</span>`
+                : '<span class="retry-zero">0</span>';
 
             const firstScreenshot = test.screenshots[0]?.path || (test.steps.find(s => s.screenshot)?.screenshot) || '';
 
             html += `
                 <tr class="test-row ${statusClass}" data-test-id="${test.id}" data-tags="${tagsData}">
                     <td class="col-sno">${serialNo}</td>
-                    <td class="col-suite">${this.escapeHtml(test.describePath[0] || 'Default')}</td>
+                    <td class="col-suite">${this.escapeHtml(suiteName)}</td>
                     <td class="col-testname">
-                        <span class="test-name-link" onclick="toggleTestDetail('${test.id}')">${this.escapeHtml(test.title)}</span>
+                        <span class="test-name-link" onclick="toggleTestDetail('${test.id}')">${this.escapeHtml(this.getDisplayTitle(test.title))}</span>
                     </td>
-                    <td class="col-author">${author}</td>
-                    <td class="col-group">${this.escapeHtml(testGroup)}</td>
-                    <td class="col-tags">${test.tags.map(t => `<span class="tag">${t}</span>`).join(' ')}</td>
-                    <td class="col-file">${this.escapeHtml(path.basename(test.location || ''))}</td>
-                    <td class="col-starttime">${this.formatTime(testStartTime)}</td>
-                    <td class="col-endtime">${this.formatTime(testEndTime)}</td>
+                    <td class="col-tags"><div class="tag-list">${test.tags.map(t => `<span class="tag">${this.escapeHtml(t)}</span>`).join('')}</div></td>
+                    <td class="col-file" title="${this.escapeHtml(test.file)}">
+                        <span class="file-name">${this.escapeHtml(test.fileName)}</span><span class="file-line">:${test.line}</span>
+                    </td>
+                    <td class="col-starttime">${this.formatClockTime(test.startedAt)}</td>
+                    <td class="col-endtime">${test.endedAt ? this.formatClockTime(test.endedAt) : '—'}</td>
                     <td class="col-duration">${duration}</td>
-                    <td class="col-status"><span class="status-badge ${statusClass}">${statusText}</span></td>
+                    <td class="col-retries">${retriesCell}</td>
+                    <td class="col-status">
+                        <span class="status-badge ${statusClass}">${statusText}</span>${test.flaky ? '<span class="flaky-chip">Flaky</span>' : ''}
+                    </td>
                     <td class="col-screenshot">
-                        ${firstScreenshot ? `<a href="${firstScreenshot}" target="_blank" class="screenshot-link">📷 View</a>` : 'N/A'}
+                        ${firstScreenshot ? `<a href="${firstScreenshot}" target="_blank" class="action-link screenshot screenshot-link">View</a>` : '<span class="na">—</span>'}
                     </td>
                     <td class="col-video">
-                        ${test.video ? `<a href="${test.video}" target="_blank" class="video-link-cell">▶️ Play</a>` : 'N/A'}
+                        ${test.video ? `<a href="${test.video}" target="_blank" class="action-link video">Play</a>` : '<span class="na">—</span>'}
                     </td>
                     <td class="col-trace">
-                        ${test.trace ? `<a href="${test.trace}" target="_blank" class="trace-link-cell">📁 View</a>` : 'N/A'}
+                        ${test.trace ? `<a href="${test.trace}" target="_blank" class="action-link trace">Open</a>` : '<span class="na">—</span>'}
                     </td>
                 </tr>
                 <tr class="test-detail-row" id="detail-row-${test.id}" style="display: none;">
-                    <td colspan="14">
+                    <td colspan="13">
                         <div class="test-detail" id="detail-${test.id}">
                             ${this.generateTestDetailPanel(test)}
                         </div>
@@ -1401,6 +1591,7 @@ class CustomReporter implements Reporter {
 
     private escapeHtml(text: string): string {
         return text
+            .replace(/\u001b\[[0-9;]*m/g, '')
             .replace(/&/g, '&amp;')
             .replace(/</g, '&lt;')
             .replace(/>/g, '&gt;')
@@ -1410,742 +1601,595 @@ class CustomReporter implements Reporter {
 
     private getStyles(): string {
         return `
-        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
-
         :root {
-            --primary: #059669;
-            --primary-light: #10b981;
-            --primary-dark: #047857;
-            --primary-bg: #ecfdf5;
-            --accent: #0d9488;
-            --success: #22c55e;
-            --danger: #ef4444;
-            --warning: #f59e0b;
-            --info: #3b82f6;
-            --dark: #1e293b;
-            --gray-50: #f8fafc;
-            --gray-100: #f1f5f9;
-            --gray-200: #e2e8f0;
-            --gray-300: #cbd5e1;
-            --gray-400: #94a3b8;
-            --gray-500: #64748b;
-            --gray-600: #475569;
-            --gray-700: #334155;
-            --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
-            --shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
-            --shadow-lg: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
-            --shadow-xl: 0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1);
-            --radius: 12px;
+            --bg: #f4f6fa;
+            --surface: #ffffff;
+            --border: #e5e9f2;
+            --ink: #0f172a;
+            --ink-soft: #334155;
+            --muted: #64748b;
+            --faint: #94a3b8;
+            --accent: #0f766e;
+            --accent-strong: #0d9488;
+            --accent-soft: #ccfbf1;
+            --success: #059669;
+            --success-soft: #d1fae5;
+            --danger: #dc2626;
+            --danger-soft: #fee2e2;
+            --warning: #d97706;
+            --warning-soft: #fef3c7;
+            --info: #2563eb;
+            --info-soft: #dbeafe;
+            --violet: #7c3aed;
+            --violet-soft: #ede9fe;
+            --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+            --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+            --shadow-md: 0 10px 30px -12px rgba(15, 23, 42, 0.18);
             --radius-sm: 8px;
-            --radius-lg: 16px;
+            --radius: 12px;
+            --radius-lg: 18px;
         }
 
         * { margin: 0; padding: 0; box-sizing: border-box; }
 
         body {
-            font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
             font-size: 14px;
             line-height: 1.6;
-            background: linear-gradient(135deg, var(--gray-100) 0%, var(--primary-bg) 100%);
+            color: var(--ink-soft);
+            background: var(--bg);
             min-height: 100vh;
-            color: var(--gray-700);
+            -webkit-font-smoothing: antialiased;
         }
+
+        .mono { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }
 
         /* ========== HEADER ========== */
-        .header {
-            background: linear-gradient(135deg, var(--primary) 0%, var(--accent) 50%, var(--primary-dark) 100%);
-            color: white;
-            padding: 40px 20px;
-            text-align: center;
-            position: relative;
-            overflow: hidden;
+        .report-header {
+            background: radial-gradient(1100px 380px at 12% -10%, rgba(16, 185, 129, 0.22), transparent 60%),
+                        linear-gradient(135deg, #0b1220 0%, #101c30 52%, #0f2a2a 100%);
+            color: #ffffff;
+            border-bottom: 3px solid transparent;
+            border-image: linear-gradient(90deg, #10b981, #0ea5e9, #6366f1) 1;
         }
-        .header::before {
-            content: '';
-            position: absolute;
-            top: -50%;
-            left: -50%;
-            width: 200%;
-            height: 200%;
-            background: radial-gradient(circle, rgba(255,255,255,0.1) 0%, transparent 60%);
-            animation: pulse 15s ease-in-out infinite;
-        }
-        @keyframes pulse {
-            0%, 100% { transform: scale(1); opacity: 0.5; }
-            50% { transform: scale(1.1); opacity: 0.3; }
-        }
-        .header h1 {
-            font-size: 32px;
-            font-weight: 700;
-            letter-spacing: -0.5px;
-            position: relative;
-            text-shadow: 0 2px 4px rgba(0,0,0,0.2);
-        }
-        .header-subtitle {
-            margin-top: 8px;
-            font-size: 16px;
-            font-weight: 400;
-            opacity: 0.9;
-            position: relative;
-        }
-
-        /* ========== CONTAINER ========== */
-        .container {
+        .header-inner {
             max-width: 1600px;
             margin: 0 auto;
-            padding: 30px;
+            padding: 28px 32px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 20px;
+            flex-wrap: wrap;
         }
+        .header-brand { display: flex; align-items: center; gap: 16px; }
+        .brand-mark {
+            width: 46px;
+            height: 46px;
+            border-radius: 14px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: #062a22;
+            background: linear-gradient(135deg, #6ee7b7 0%, #10b981 55%, #34d399 100%);
+            box-shadow: 0 8px 24px rgba(16, 185, 129, 0.35);
+            flex-shrink: 0;
+        }
+        .report-header h1 { font-size: 24px; font-weight: 700; letter-spacing: -0.4px; }
+        .header-subtitle { margin-top: 2px; font-size: 13px; color: #9fb0c9; letter-spacing: 0.2px; }
+        .header-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+        .header-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 12px;
+            border-radius: 999px;
+            font-size: 12px;
+            font-weight: 500;
+            color: #d7e0ef;
+            background: rgba(255, 255, 255, 0.07);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            font-family: 'JetBrains Mono', ui-monospace, monospace;
+        }
+        .header-status {
+            font-family: 'Inter', sans-serif;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.6px;
+            padding: 6px 14px;
+        }
+        .header-status.passed { color: #062a22; background: linear-gradient(135deg, #6ee7b7, #10b981); border-color: transparent; }
+        .header-status.failed { color: #ffffff; background: linear-gradient(135deg, #f87171, #ef4444); border-color: transparent; }
+        .header-status.skipped { color: #1e293b; background: #cbd5e1; border-color: transparent; }
+        .header-status.running { color: #1e3a8a; background: #bfdbfe; border-color: transparent; }
 
-        /* ========== STATS DASHBOARD ========== */
+        /* ========== LAYOUT ========== */
+        .container { max-width: 1600px; margin: 0 auto; padding: 28px 32px 48px; }
+
+        /* ========== STAT CARDS ========== */
         .stats-dashboard {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-            gap: 20px;
-            margin-bottom: 30px;
+            grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+            gap: 16px;
+            margin-bottom: 20px;
         }
         .stat-card {
-            background: white;
+            background: var(--surface);
+            border: 1px solid var(--border);
             border-radius: var(--radius);
-            padding: 24px;
-            box-shadow: var(--shadow);
-            transition: transform 0.2s, box-shadow 0.2s;
-            border-left: 4px solid var(--primary);
+            padding: 18px 20px;
+            box-shadow: var(--shadow-sm);
+            position: relative;
+            overflow: hidden;
+            transition: transform 0.18s ease, box-shadow 0.18s ease;
         }
-        .stat-card:hover {
-            transform: translateY(-2px);
-            box-shadow: var(--shadow-lg);
+        .stat-card::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: 3px;
+            background: var(--faint);
         }
-        .stat-card.passed { border-left-color: var(--success); }
-        .stat-card.failed { border-left-color: var(--danger); }
-        .stat-card.skipped { border-left-color: var(--gray-400); }
-        .stat-value {
-            font-size: 36px;
-            font-weight: 700;
-            color: var(--dark);
-            line-height: 1;
-        }
+        .stat-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-md); }
+        .stat-card.total::before { background: linear-gradient(90deg, #64748b, #94a3b8); }
+        .stat-card.passed::before { background: linear-gradient(90deg, #10b981, #34d399); }
+        .stat-card.failed::before { background: linear-gradient(90deg, #ef4444, #f87171); }
+        .stat-card.flaky::before { background: linear-gradient(90deg, #f59e0b, #fbbf24); }
+        .stat-card.skipped::before { background: linear-gradient(90deg, #94a3b8, #cbd5e1); }
+        .stat-card.rate::before { background: linear-gradient(90deg, #0f766e, #2dd4bf); }
+        .stat-card.duration::before { background: linear-gradient(90deg, #4f46e5, #818cf8); }
         .stat-label {
-            font-size: 13px;
-            color: var(--gray-500);
+            font-size: 11px;
+            font-weight: 600;
+            color: var(--muted);
             text-transform: uppercase;
-            letter-spacing: 0.5px;
-            margin-top: 8px;
-            font-weight: 500;
+            letter-spacing: 0.7px;
         }
+        .stat-value {
+            margin-top: 6px;
+            font-size: 30px;
+            font-weight: 800;
+            color: var(--ink);
+            line-height: 1.1;
+            letter-spacing: -0.5px;
+        }
+        .stat-value-sm { font-size: 22px; line-height: 1.35; }
+        .stat-card.passed .stat-value { color: var(--success); }
+        .stat-card.failed .stat-value { color: var(--danger); }
+        .stat-card.flaky .stat-value { color: var(--warning); }
 
         /* ========== META SECTION ========== */
         .meta-section {
-            background: white;
-            padding: 20px 24px;
-            margin-bottom: 24px;
+            background: var(--surface);
+            border: 1px solid var(--border);
             border-radius: var(--radius);
-            box-shadow: var(--shadow);
-            display: flex;
-            flex-wrap: wrap;
-            gap: 24px;
+            box-shadow: var(--shadow-sm);
+            padding: 18px 22px;
+            margin-bottom: 20px;
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+            gap: 14px 24px;
             align-items: center;
         }
-        .meta-item {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-        }
-        .meta-label {
-            font-size: 12px;
-            color: var(--gray-500);
-            text-transform: uppercase;
-            letter-spacing: 0.5px;
-            font-weight: 600;
-        }
-        .meta-value {
-            font-weight: 600;
-            color: var(--dark);
-        }
-        .meta-table { display: none; }
+        .meta-item { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+        .meta-label { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.8px; color: var(--faint); }
+        .meta-value { font-weight: 600; color: var(--ink); font-size: 13px; overflow-wrap: anywhere; }
+        .meta-link { font-weight: 600; font-size: 13px; color: var(--accent); text-decoration: none; }
+        .meta-link:hover { text-decoration: underline; }
         .env-badge, .browser-badge {
             display: inline-flex;
             align-items: center;
             gap: 6px;
-            padding: 6px 14px;
-            border-radius: 20px;
-            font-size: 12px;
-            font-weight: 600;
+            padding: 4px 12px;
+            border-radius: 999px;
+            font-size: 11px;
+            font-weight: 700;
             text-transform: uppercase;
             letter-spacing: 0.5px;
+            width: fit-content;
         }
-        .env-badge {
-            background: linear-gradient(135deg, var(--primary-light) 0%, var(--primary) 100%);
-            color: white;
-            box-shadow: 0 2px 8px rgba(16, 185, 129, 0.3);
-        }
-        .browser-badge {
-            background: var(--gray-100);
-            color: var(--gray-700);
-            border: 1px solid var(--gray-200);
-        }
+        .env-badge { background: var(--accent-soft); color: #0f766e; border: 1px solid rgba(13, 148, 136, 0.25); }
+        .browser-badge { background: #eef2f7; color: var(--ink-soft); border: 1px solid var(--border); }
 
-        /* ========== SUITE & RUN STATUS ========== */
-        .suite-status, .run-status {
-            background: white;
-            padding: 20px 24px;
-            margin-bottom: 24px;
+        /* ========== DASHBOARD ========== */
+        .dashboard-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 18px;
+            margin-bottom: 20px;
+        }
+        .dashboard-card {
+            background: var(--surface);
+            border: 1px solid var(--border);
             border-radius: var(--radius);
-            box-shadow: var(--shadow);
-        }
-        .suite-status h3, .run-status h3 {
-            color: var(--dark);
-            margin-bottom: 16px;
-            font-size: 16px;
-            font-weight: 600;
+            padding: 18px 20px 16px;
+            height: 330px;
             display: flex;
-            align-items: center;
-            gap: 10px;
+            flex-direction: column;
+            box-shadow: var(--shadow-sm);
+            transition: box-shadow 0.18s ease;
         }
-        .suite-status h3::before { content: '📊'; }
-        .run-status h3::before { content: '🚀'; }
-        .status-table { width: 100%; }
-        .status-table td { padding: 8px 12px; }
-        .passed-count {
-            color: var(--success);
-            font-weight: 700;
-            font-size: 18px;
+        .dashboard-card:hover { box-shadow: var(--shadow-md); }
+        .dashboard-card-header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+        .dashboard-card-title { color: var(--ink); font-size: 15px; font-weight: 600; }
+        .dashboard-card-subtitle { color: var(--faint); font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.7px; }
+        .chart-container { position: relative; flex: 1; min-height: 0; }
+        .chart-container canvas { max-width: 100%; max-height: 100%; }
+        .chart-container-doughnut { display: flex; align-items: center; justify-content: center; }
+        .chart-center-text {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            margin-top: -14px;
+            text-align: center;
+            pointer-events: none;
         }
-        .failed-count {
-            color: var(--danger);
-            font-weight: 700;
-            font-size: 18px;
-        }
+        .chart-center-value { font-size: 26px; font-weight: 800; color: var(--ink); letter-spacing: -0.5px; }
+        .chart-center-label { font-size: 10px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.7px; margin-top: 2px; }
 
         /* ========== FILTERS ========== */
         .filters {
-            background: white;
-            padding: 20px 24px;
-            margin-bottom: 24px;
+            background: var(--surface);
+            border: 1px solid var(--border);
             border-radius: var(--radius);
-            box-shadow: var(--shadow);
+            box-shadow: var(--shadow-sm);
+            padding: 14px 20px;
+            margin-bottom: 20px;
             display: flex;
-            flex-wrap: wrap;
-            gap: 30px;
-            align-items: center;
+            flex-direction: column;
+            gap: 10px;
         }
-        .filter-group {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            flex-wrap: wrap;
-        }
-        .filter-group strong {
-            font-size: 13px;
-            color: var(--gray-600);
+        .filter-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+        .filter-title {
+            font-size: 10px;
+            font-weight: 700;
+            letter-spacing: 0.9px;
             text-transform: uppercase;
-            letter-spacing: 0.5px;
+            color: var(--faint);
+            min-width: 52px;
         }
-        .filter-group label {
+        .filter-chip {
             display: inline-flex;
             align-items: center;
             gap: 6px;
-            padding: 8px 16px;
-            background: var(--gray-50);
-            border: 1px solid var(--gray-200);
-            border-radius: 20px;
-            cursor: pointer;
-            font-size: 13px;
+            padding: 4px 12px;
+            border-radius: 999px;
+            border: 1px solid var(--border);
+            background: #f8fafc;
+            color: var(--ink-soft);
+            font-size: 12px;
             font-weight: 500;
-            transition: all 0.2s;
+            cursor: pointer;
+            transition: all 0.15s ease;
+            user-select: none;
         }
-        .filter-group label:hover {
-            background: var(--primary-bg);
-            border-color: var(--primary-light);
-        }
-        .filter-group input[type="checkbox"] {
-            accent-color: var(--primary);
-            width: 16px;
-            height: 16px;
-        }
-        .filter-group input[type="checkbox"]:checked + span {
-            color: var(--primary);
-        }
+        .filter-chip:hover { border-color: var(--accent-strong); color: var(--accent); }
+        .filter-chip input[type="checkbox"] { accent-color: var(--accent); width: 13px; height: 13px; cursor: pointer; }
+        .filter-chip:has(input:checked) { background: var(--accent-soft); border-color: rgba(13, 148, 136, 0.45); color: #0f766e; font-weight: 600; }
 
         /* ========== TEST TABLE ========== */
         .test-table-container {
-            background: white;
+            background: var(--surface);
+            border: 1px solid var(--border);
             border-radius: var(--radius);
-            box-shadow: var(--shadow-lg);
+            box-shadow: var(--shadow-sm);
             overflow-x: auto;
-            overflow-y: visible;
-            position: relative;
             -webkit-overflow-scrolling: touch;
         }
-        .test-table {
-            width: 100%;
-            min-width: 1700px;
-            border-collapse: separate;
-            border-spacing: 0;
-            font-size: 13px;
-            table-layout: fixed;
-            background: white;
-        }
-        .test-table thead {
-            background: linear-gradient(135deg, var(--dark) 0%, var(--gray-700) 100%);
-            color: white;
-        }
+        .test-table { width: 100%; min-width: 1200px; border-collapse: collapse; font-size: 13px; }
+        .test-table thead { background: #0f172a; }
         .test-table th {
             position: sticky;
             top: 0;
-            z-index: 11;
-            padding: 16px 12px;
+            z-index: 5;
+            padding: 12px;
             text-align: left;
             font-weight: 600;
-            font-size: 11px;
+            font-size: 10px;
             text-transform: uppercase;
-            letter-spacing: 0.5px;
-            border: none;
+            letter-spacing: 0.8px;
+            color: #cbd5e1;
             white-space: nowrap;
-            background: linear-gradient(135deg, var(--dark) 0%, var(--gray-700) 100%);
-            box-shadow: inset 0 -1px 0 rgba(255,255,255,0.08);
+            background: #0f172a;
         }
-        .test-table td {
-            padding: 14px 12px;
-            border-bottom: 1px solid var(--gray-100);
-            vertical-align: top;
-            word-break: break-word;
-            white-space: normal;
-        }
-        .test-table tbody tr {
-            background: white;
-            transition: all 0.2s;
-        }
-        .test-table tbody tr:nth-child(even) {
-            background: var(--gray-50);
-        }
-        .test-row:hover {
-            background: var(--primary-bg) !important;
-        }
-        .test-row.failed {
-            background: #fef2f2 !important;
-            border-left: 3px solid var(--danger);
-        }
-        .test-row.failed:hover {
-            background: #fee2e2 !important;
-        }
-        .test-row.passed {
-            border-left: 3px solid transparent;
-        }
-
-        /* Column widths */
-        .col-sno { width: 50px; text-align: center; font-weight: 600; color: var(--gray-400); }
-        .col-suite { min-width: 130px; max-width: 180px; }
-        .col-testname { min-width: 320px; max-width: 420px; }
-        .col-author { width: 90px; }
-        .col-group { width: 90px; }
-        .col-tags { min-width: 140px; max-width: 220px; }
-        .col-file { min-width: 240px; max-width: 280px; font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--gray-500); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .col-starttime, .col-endtime { width: 160px; font-size: 12px; color: var(--gray-500); }
-        .col-duration { width: 90px; text-align: center; font-weight: 600; }
-        .col-status { width: 110px; text-align: center; }
-        .col-screenshot, .col-video, .col-trace { width: 100px; text-align: center; }
-
-        .test-table th:last-child,
-        .test-table td:last-child {
-            padding-right: 20px;
-        }
-        .test-table th,
-        .test-table td {
-            border-right: 1px solid transparent;
-            min-width: 0;
-        }
-        .test-table th:last-child,
-        .test-table td:last-child {
-            border-right: none;
-        }
-
+        .test-table td { padding: 12px; border-bottom: 1px solid #eef2f7; vertical-align: top; word-break: break-word; }
+        .test-row { background: var(--surface); transition: background 0.15s ease; }
+        .test-row:hover { background: #f8fafc !important; }
+        .test-row.failed { background: #fff8f8; box-shadow: inset 3px 0 0 #ef4444; }
+        .test-row.failed:hover { background: #fef2f2 !important; }
+        .test-row.passed { box-shadow: inset 3px 0 0 #10b981; }
+        .test-row.skipped { box-shadow: inset 3px 0 0 #cbd5e1; }
+        .test-row.running { box-shadow: inset 3px 0 0 #3b82f6; }
+        .col-sno { width: 44px; text-align: center; color: var(--faint); font-weight: 600; font-size: 12px; }
+        .col-suite { min-width: 105px; max-width: 175px; color: var(--ink-soft); font-size: 12px; }
+        .col-testname { min-width: 210px; max-width: 340px; }
+        .col-tags { min-width: 108px; max-width: 185px; }
+        .col-file { min-width: 145px; max-width: 200px; }
+        .col-starttime, .col-endtime { width: 84px; font-size: 11px; color: var(--muted); font-family: 'JetBrains Mono', ui-monospace, monospace; white-space: nowrap; }
+        .col-duration { width: 72px; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .col-retries { width: 58px; text-align: center; }
+        .col-status { width: 118px; text-align: center; white-space: nowrap; }
+        .col-screenshot, .col-video, .col-trace { width: 74px; text-align: center; }
         .test-name-link {
-            color: var(--dark);
+            color: var(--ink);
             cursor: pointer;
-            text-decoration: none;
-            font-weight: 500;
-            transition: color 0.2s;
+            font-weight: 600;
+            transition: color 0.15s;
             display: -webkit-box;
-            max-width: 100%;
             overflow: hidden;
             text-overflow: ellipsis;
             -webkit-line-clamp: 2;
             -webkit-box-orient: vertical;
-            white-space: normal;
         }
-        .test-name-link:hover {
-            color: var(--primary);
-        }
-
-        .col-tags .tag {
-            white-space: normal;
-        }
-
-        .truncate {
+        .test-name-link:hover { color: var(--accent); }
+        .file-name { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; color: var(--muted); }
+        .file-line { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; color: var(--faint); }
+        .tag-list { display: flex; flex-wrap: wrap; gap: 4px; }
+        .tag {
             display: inline-block;
-            max-width: 100%;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
+            padding: 2px 8px;
+            border-radius: 999px;
+            font-size: 10px;
+            font-weight: 600;
+            letter-spacing: 0.2px;
+            background: #eef2f7;
+            color: #475569;
         }
-
-        /* Status Badges */
+        .retry-badge {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            min-width: 24px;
+            height: 22px;
+            border-radius: 999px;
+            background: var(--warning-soft);
+            color: #b45309;
+            font-weight: 700;
+            font-size: 11px;
+            padding: 0 6px;
+        }
+        .retry-zero { color: var(--faint); font-size: 12px; }
         .status-badge {
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            padding: 6px 14px;
-            border-radius: 20px;
-            font-weight: 600;
+            padding: 4px 12px;
+            border-radius: 999px;
+            font-weight: 700;
             font-size: 11px;
+            letter-spacing: 0.3px;
+        }
+        .status-badge.passed { background: var(--success-soft); color: #047857; }
+        .status-badge.failed { background: var(--danger-soft); color: #b91c1c; }
+        .status-badge.skipped { background: #f1f5f9; color: #64748b; }
+        .status-badge.running { background: var(--info-soft); color: #1d4ed8; }
+        .flaky-chip {
+            display: inline-block;
+            margin-left: 6px;
+            padding: 2px 7px;
+            border-radius: 999px;
+            font-size: 9px;
+            font-weight: 700;
             text-transform: uppercase;
             letter-spacing: 0.5px;
-            gap: 4px;
+            background: var(--warning-soft);
+            color: #b45309;
         }
-        .status-badge.passed {
-            background: linear-gradient(135deg, #22c55e 0%, #16a34a 100%);
-            color: white;
-            box-shadow: 0 2px 8px rgba(34, 197, 94, 0.3);
-        }
-        .status-badge.failed {
-            background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
-            color: white;
-            box-shadow: 0 2px 8px rgba(239, 68, 68, 0.3);
-        }
-        .status-badge.skipped {
-            background: var(--gray-200);
-            color: var(--gray-600);
-        }
-
-        /* Action Links */
-        .screenshot-link, .video-link-cell, .trace-link-cell {
+        .action-link {
             display: inline-flex;
             align-items: center;
+            justify-content: center;
             gap: 4px;
-            padding: 6px 12px;
-            border-radius: var(--radius-sm);
-            text-decoration: none;
-            font-size: 12px;
-            font-weight: 500;
-            transition: all 0.2s;
-        }
-        .screenshot-link {
-            background: var(--primary-bg);
-            color: var(--primary);
-        }
-        .screenshot-link:hover {
-            background: var(--primary);
-            color: white;
-        }
-        .video-link-cell {
-            background: #fef3c7;
-            color: #d97706;
-        }
-        .video-link-cell:hover {
-            background: #f59e0b;
-            color: white;
-        }
-        .trace-link-cell {
-            background: #ede9fe;
-            color: #7c3aed;
-        }
-        .trace-link-cell:hover {
-            background: #8b5cf6;
-            color: white;
-        }
-
-        /* Tags */
-        .tag {
-            display: inline-block;
             padding: 4px 10px;
-            border-radius: 12px;
-            font-size: 10px;
+            border-radius: 7px;
+            border: 1px solid var(--border);
+            background: #ffffff;
+            color: var(--ink-soft);
+            font-size: 11px;
             font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.3px;
-            margin: 2px;
-            background: var(--primary-bg);
-            color: var(--primary-dark);
-            border: 1px solid var(--primary-light);
+            text-decoration: none;
+            transition: all 0.15s;
+            white-space: nowrap;
         }
+        .action-link:hover { background: var(--ink); color: #ffffff; border-color: var(--ink); }
+        .action-link.screenshot { color: #0f766e; border-color: #c7ebe6; background: #f2fbf9; }
+        .action-link.screenshot:hover { background: #0f766e; color: #ffffff; border-color: #0f766e; }
+        .action-link.video { color: #b45309; border-color: #fde9c8; background: #fffaf2; }
+        .action-link.video:hover { background: #d97706; color: #ffffff; border-color: #d97706; }
+        .action-link.trace { color: #6d28d9; border-color: #e4dbfa; background: #f8f5ff; }
+        .action-link.trace:hover { background: #7c3aed; color: #ffffff; border-color: #7c3aed; }
+        .na { color: var(--faint); font-size: 12px; }
 
         /* ========== TEST DETAIL PANEL ========== */
-        .test-detail-row { background: var(--gray-50) !important; }
-        .test-detail-row td { padding: 0 !important; }
+        .test-detail-row { background: #f8fafc !important; }
+        .test-detail-row td { padding: 0 !important; border-bottom: 1px solid var(--border); }
         .test-detail {
-            margin: 16px 24px;
+            margin: 16px 20px 20px;
             border-radius: var(--radius);
-            background: white;
-            box-shadow: var(--shadow);
+            background: var(--surface);
+            border: 1px solid var(--border);
+            box-shadow: var(--shadow-xs);
             overflow: hidden;
         }
         .detail-panel { padding: 0; }
-        .detail-section {
-            border-bottom: 1px solid var(--gray-100);
-        }
+        .detail-section { border-bottom: 1px solid var(--border); }
         .detail-section:last-child { border-bottom: none; }
         .section-header {
-            padding: 16px 20px;
-            background: var(--gray-50);
+            padding: 12px 18px;
+            background: #f8fafc;
             cursor: pointer;
             font-weight: 600;
-            font-size: 14px;
+            font-size: 13px;
+            color: var(--ink);
             display: flex;
             align-items: center;
-            gap: 10px;
-            transition: background 0.2s;
+            gap: 8px;
+            transition: background 0.15s;
         }
-        .section-header:hover { background: var(--gray-100); }
-        .section-arrow {
-            font-size: 12px;
-            color: var(--gray-400);
-            transition: transform 0.3s;
-        }
+        .section-header:hover { background: #f1f5f9; }
+        .section-arrow { font-size: 10px; color: var(--faint); transition: transform 0.2s; }
         .section-collapsed .section-arrow { transform: rotate(-90deg); }
         .section-collapsed .section-content { display: none; }
-        .section-content { padding: 20px; }
+        .section-content { padding: 18px; }
 
         /* Error Section */
-        .error-section .section-header {
-            background: #fef2f2;
-            color: var(--danger);
-        }
+        .error-section .section-header { background: #fef2f2; color: #b91c1c; }
         .error-box {
-            background: white;
+            background: #fffafa;
             border: 1px solid #fecaca;
             border-radius: var(--radius-sm);
-            padding: 16px;
-            border-left: 4px solid var(--danger);
+            padding: 14px 16px;
+            border-left: 3px solid var(--danger);
         }
         .error-message {
             margin: 0;
-            color: var(--danger);
+            color: #b91c1c;
             font-family: 'JetBrains Mono', monospace;
-            font-size: 13px;
+            font-size: 12.5px;
             white-space: pre-wrap;
             word-break: break-word;
-            line-height: 1.6;
+            line-height: 1.7;
         }
-        .stack-details { margin-top: 16px; }
-        .stack-details summary {
-            cursor: pointer;
-            color: var(--gray-500);
-            font-size: 13px;
-            font-weight: 500;
-            padding: 8px 0;
-        }
+        .stack-details { margin-top: 12px; }
+        .stack-details summary { cursor: pointer; color: var(--muted); font-size: 12px; font-weight: 600; padding: 6px 0; }
         .stack-trace-content {
-            margin: 12px 0 0 0;
-            padding: 16px;
-            background: var(--dark);
+            margin: 10px 0 0;
+            padding: 14px 16px;
+            background: #0f172a;
             color: #a7f3d0;
             font-family: 'JetBrains Mono', monospace;
-            font-size: 12px;
+            font-size: 11.5px;
             border-radius: var(--radius-sm);
-            overflow-x: auto;
+            overflow: auto;
             max-height: 300px;
-            overflow-y: auto;
-            line-height: 1.6;
+            line-height: 1.65;
         }
 
         /* Steps Section */
-        .steps-list {
-            background: white;
-            border-radius: var(--radius-sm);
-            border: 1px solid var(--gray-100);
-            overflow: hidden;
-        }
-        .step-item-container {
-            border-bottom: 1px solid var(--gray-100);
-        }
+        .steps-list { background: var(--surface); border-radius: var(--radius-sm); border: 1px solid var(--border); overflow: hidden; }
+        .step-item-container { border-bottom: 1px solid #eef2f7; }
         .step-item-container:last-child { border-bottom: none; }
-        .step-item {
-            display: flex;
-            align-items: center;
-            padding: 14px 16px;
-            transition: background 0.2s;
-        }
+        .step-item { display: flex; align-items: center; padding: 12px 14px; transition: background 0.15s; }
         .step-item.expandable { cursor: pointer; }
-        .step-item.expandable:hover { background: var(--gray-50); }
+        .step-item.expandable:hover { background: #f8fafc; }
         .step-item.failed { background: #fef2f2; }
-        .step-expand-icon {
-            width: 20px;
-            font-size: 10px;
-            color: var(--gray-400);
-            transition: transform 0.3s;
-        }
+        .step-expand-icon { width: 18px; font-size: 9px; color: var(--faint); transition: transform 0.2s; }
         .step-item.expanded .step-expand-icon { transform: rotate(90deg); }
         .step-icon {
-            width: 28px;
-            height: 28px;
+            width: 24px;
+            height: 24px;
             border-radius: 50%;
             display: flex;
             align-items: center;
             justify-content: center;
-            margin-right: 12px;
-            font-size: 14px;
-        }
-        .step-icon.passed {
-            background: #dcfce7;
-            color: var(--success);
-        }
-        .step-icon.failed {
-            background: #fee2e2;
-            color: var(--danger);
-        }
-        .step-name {
-            flex: 1;
-            font-size: 13px;
-            font-weight: 500;
-            color: var(--dark);
-        }
-        .step-time {
-            color: var(--gray-500);
+            margin-right: 10px;
             font-size: 12px;
+            flex-shrink: 0;
+        }
+        .step-icon.passed { background: var(--success-soft); color: var(--success); }
+        .step-icon.failed { background: var(--danger-soft); color: var(--danger); }
+        .step-name { flex: 1; font-size: 13px; font-weight: 500; color: var(--ink); }
+        .step-time {
+            color: var(--muted);
+            font-size: 11px;
             font-family: 'JetBrains Mono', monospace;
-            background: var(--gray-100);
-            padding: 4px 10px;
-            border-radius: 12px;
+            background: #f1f5f9;
+            padding: 3px 9px;
+            border-radius: 999px;
+            white-space: nowrap;
         }
-        .step-details {
-            background: var(--gray-50);
-            border-top: 1px solid var(--gray-100);
-            padding: 16px 20px 16px 56px;
-        }
+        .step-details { background: #f8fafc; border-top: 1px solid #eef2f7; padding: 14px 16px 14px 52px; }
         .step-meta {
             display: flex;
             flex-wrap: wrap;
-            gap: 20px;
-            color: var(--gray-500);
-            font-size: 12px;
-            margin-bottom: 16px;
-            padding-bottom: 12px;
-            border-bottom: 1px dashed var(--gray-200);
+            gap: 18px;
+            color: var(--muted);
+            font-size: 11.5px;
+            margin-bottom: 14px;
+            padding-bottom: 10px;
+            border-bottom: 1px dashed var(--border);
         }
-        .step-meta-item {
-            display: flex;
-            align-items: center;
-            gap: 6px;
-        }
-        .step-console { margin-bottom: 16px; }
-        .step-console-header {
-            font-weight: 600;
-            color: var(--dark);
-            margin-bottom: 10px;
-            font-size: 13px;
-        }
+        .step-meta-item { display: flex; align-items: center; gap: 5px; }
+        .step-console { margin-bottom: 14px; }
+        .step-console-header { font-weight: 600; color: var(--ink); margin-bottom: 8px; font-size: 12.5px; }
         .step-console-content {
-            background: var(--dark);
+            background: #0f172a;
             color: #a7f3d0;
-            padding: 16px;
+            padding: 14px 16px;
             border-radius: var(--radius-sm);
             font-family: 'JetBrains Mono', monospace;
-            font-size: 12px;
-            line-height: 1.6;
-            max-height: 300px;
+            font-size: 11.5px;
+            line-height: 1.65;
+            max-height: 280px;
             overflow-y: auto;
         }
-        .console-line {
-            padding: 4px 0;
-            border-bottom: 1px solid rgba(255,255,255,0.05);
-        }
+        .console-line { padding: 3px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.05); }
         .console-line:last-child { border-bottom: none; }
-
-        /* Screenshots */
-        .step-screenshot { margin-bottom: 16px; }
-        .step-screenshot-header { font-weight: 600; color: var(--dark); margin-bottom: 10px; }
-        .step-screenshot-img {
-            max-width: 100%;
-            max-height: 250px;
-            border: 1px solid var(--gray-200);
-            border-radius: var(--radius-sm);
-            box-shadow: var(--shadow);
-        }
-        .step-error { margin-bottom: 16px; }
-        .step-error-header { font-weight: 600; color: var(--danger); margin-bottom: 10px; }
+        .step-screenshot { margin-bottom: 14px; }
+        .step-screenshot-header { font-weight: 600; color: var(--ink); margin-bottom: 8px; font-size: 12.5px; }
+        .step-screenshot-img { max-width: 100%; max-height: 250px; border: 1px solid var(--border); border-radius: var(--radius-sm); box-shadow: var(--shadow-sm); }
+        .step-error { margin-bottom: 14px; }
+        .step-error-header { font-weight: 600; color: var(--danger); margin-bottom: 8px; font-size: 12.5px; }
         .step-error-message {
             background: #fef2f2;
             color: #b91c1c;
-            padding: 16px;
+            padding: 12px 14px;
             border-radius: var(--radius-sm);
             font-family: 'JetBrains Mono', monospace;
-            font-size: 12px;
-            border-left: 4px solid var(--danger);
+            font-size: 11.5px;
+            border-left: 3px solid var(--danger);
         }
-        .step-stack-trace { margin-top: 12px; }
-        .step-stack-header { font-weight: 600; color: var(--warning); margin-bottom: 10px; }
+        .step-stack-trace { margin-top: 10px; }
+        .step-stack-header { font-weight: 600; color: var(--warning); margin-bottom: 8px; font-size: 12.5px; }
         .step-stack-content {
             background: #fffbeb;
             color: #92400e;
-            padding: 16px;
+            padding: 12px 14px;
             border-radius: var(--radius-sm);
             font-family: 'JetBrains Mono', monospace;
             font-size: 11px;
             max-height: 200px;
             overflow-y: auto;
             margin: 0;
-            border-left: 4px solid var(--warning);
+            border-left: 3px solid var(--warning);
         }
 
         /* Screenshots Grid */
-        .screenshots-grid {
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-            gap: 20px;
-        }
+        .screenshots-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 18px; }
         .screenshot-item {
-            background: white;
-            border: 1px solid var(--gray-200);
+            background: var(--surface);
+            border: 1px solid var(--border);
             border-radius: var(--radius);
             overflow: hidden;
-            transition: transform 0.2s, box-shadow 0.2s;
+            transition: transform 0.18s ease, box-shadow 0.18s ease;
         }
-        .screenshot-item:hover {
-            transform: translateY(-4px);
-            box-shadow: var(--shadow-lg);
-        }
-        .screenshot-preview {
-            width: 100%;
-            height: 160px;
-            object-fit: cover;
-            display: block;
-        }
-        .screenshot-name {
-            padding: 12px;
-            font-size: 12px;
-            color: var(--gray-600);
-            border-top: 1px solid var(--gray-100);
-            font-weight: 500;
-        }
+        .screenshot-item:hover { transform: translateY(-3px); box-shadow: var(--shadow-md); }
+        .screenshots-grid .screenshot-link { display: block; }
+        .screenshot-preview { width: 100%; height: 160px; object-fit: cover; display: block; }
+        .screenshot-name { padding: 10px 12px; font-size: 11.5px; color: var(--muted); border-top: 1px solid #eef2f7; font-weight: 500; }
 
         /* Trace & Video */
         .trace-download {
             display: inline-flex;
             align-items: center;
             gap: 8px;
-            padding: 12px 20px;
-            background: linear-gradient(135deg, var(--primary-bg) 0%, #d1fae5 100%);
-            color: var(--primary-dark);
+            padding: 10px 16px;
+            background: var(--violet-soft);
+            color: var(--violet);
             text-decoration: none;
             border-radius: var(--radius-sm);
-            font-size: 13px;
+            font-size: 12.5px;
             font-weight: 600;
-            transition: all 0.2s;
-            border: 1px solid var(--primary-light);
+            transition: all 0.15s;
+            border: 1px solid #e4dbfa;
         }
-        .trace-download:hover {
-            background: var(--primary);
-            color: white;
-            border-color: var(--primary);
-        }
-        .test-video {
-            max-width: 100%;
-            max-height: 450px;
-            border-radius: var(--radius);
-            box-shadow: var(--shadow-lg);
-        }
-        .video-link { margin-top: 12px; font-size: 13px; }
-        .video-link a { color: var(--primary); font-weight: 500; }
+        .trace-download:hover { background: var(--violet); color: #ffffff; border-color: var(--violet); }
+        .test-video { max-width: 100%; max-height: 450px; border-radius: var(--radius); box-shadow: var(--shadow-md); }
+        .video-link { margin-top: 10px; font-size: 12.5px; }
+        .video-link a { color: var(--accent); font-weight: 600; }
 
         /* ========== MODAL ========== */
         .modal {
@@ -2156,152 +2200,43 @@ class CustomReporter implements Reporter {
             top: 0;
             width: 100%;
             height: 100%;
-            background-color: rgba(0,0,0,0.95);
+            background-color: rgba(2, 6, 23, 0.92);
             justify-content: center;
             align-items: center;
             backdrop-filter: blur(4px);
         }
         .modal.active { display: flex; }
-        .modal-content {
-            max-width: 95%;
-            max-height: 95%;
-            object-fit: contain;
-            border-radius: var(--radius);
-            box-shadow: var(--shadow-xl);
-        }
-        .modal-close {
-            position: absolute;
-            top: 20px;
-            right: 30px;
-            color: white;
-            font-size: 40px;
-            cursor: pointer;
-            transition: color 0.2s, transform 0.2s;
-        }
-        .modal-close:hover {
-            color: var(--primary-light);
-            transform: scale(1.1);
-        }
+        .modal-content { max-width: 95%; max-height: 95%; object-fit: contain; border-radius: var(--radius); box-shadow: 0 24px 80px rgba(0, 0, 0, 0.5); }
+        .modal-close { position: absolute; top: 20px; right: 30px; color: #ffffff; font-size: 38px; cursor: pointer; transition: color 0.15s, transform 0.15s; }
+        .modal-close:hover { color: #6ee7b7; transform: scale(1.1); }
 
         /* ========== FOOTER ========== */
         .report-footer {
             text-align: center;
-            padding: 30px 20px;
-            background: linear-gradient(135deg, var(--dark) 0%, var(--gray-700) 100%);
-            color: white;
-            margin-top: 40px;
+            padding: 24px 20px;
+            margin-top: 8px;
+            border-top: 1px solid var(--border);
+            background: var(--surface);
+            color: var(--muted);
         }
-        .report-footer p {
-            font-size: 14px;
-            opacity: 0.9;
-        }
-        .report-footer a {
-            color: var(--primary-light);
-            text-decoration: none;
-            font-weight: 600;
-            transition: color 0.2s;
-        }
-        .report-footer a:hover {
-            color: white;
-            text-decoration: underline;
-        }
+        .report-footer p { font-size: 12.5px; letter-spacing: 0.2px; }
 
         /* ========== RESPONSIVE ========== */
-        @media (max-width: 1400px) {
-            .container { padding: 24px; }
-            .test-table { font-size: 12px; }
-            .test-table th, .test-table td { padding: 12px 10px; }
-        }
         @media (max-width: 1200px) {
-            .container { padding: 20px; }
-            .test-table { font-size: 12px; }
-            .test-table { min-width: 1300px; }
-            .test-table th, .test-table td { padding: 10px 8px; }
+            .container { padding: 22px 20px 40px; }
+            .header-inner { padding: 24px 20px; }
         }
         @media (max-width: 992px) {
-            .stats-dashboard { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-            .meta-section, .filters { flex-direction: column; align-items: stretch; }
-            .filters { gap: 16px; }
-        }
-        @media (max-width: 768px) {
-            .header { padding: 30px 15px; }
-            .header h1 { font-size: 24px; }
-            .status-table td { display: block; width: 100%; }
-            .test-table-container { border-radius: 0; }
-            .test-table { min-width: 100%; }
-            .test-table th, .test-table td { padding: 10px 8px; }
-            .test-table th { white-space: normal; }
-            .test-name-link { white-space: normal; }
-        }
-
-        /* ========== ANALYTICS DASHBOARD ========== */
-        .dashboard-grid {
-            display: grid;
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            gap: 20px;
-            margin-bottom: 30px;
-        }
-        .dashboard-card {
-            background: #20252E;
-            border: 1px solid rgba(255, 255, 255, 0.08);
-            border-radius: 12px;
-            padding: 20px;
-            height: 350px;
-            display: flex;
-            flex-direction: column;
-            box-shadow: var(--shadow);
-            transition: transform 0.2s, box-shadow 0.2s;
-        }
-        .dashboard-card:hover {
-            box-shadow: var(--shadow-lg);
-        }
-        .dashboard-card-title {
-            color: #E8EAED;
-            font-size: 16px;
-            font-weight: 600;
-            margin-bottom: 16px;
-            flex-shrink: 0;
-        }
-        .chart-container {
-            position: relative;
-            flex: 1;
-            min-height: 0;
-        }
-        .chart-container-doughnut {
-            display: flex;
-            align-items: center;
-            justify-content: center;
-        }
-        .chart-container canvas {
-            max-width: 100%;
-            max-height: 100%;
-        }
-        .chart-center-text {
-            position: absolute;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
-            text-align: center;
-            pointer-events: none;
-        }
-        .chart-center-value {
-            font-size: 28px;
-            font-weight: 700;
-            color: #FFFFFF;
-        }
-        .chart-center-label {
-            font-size: 13px;
-            color: #90A4AE;
-            margin-top: 4px;
-        }
-
-        /* Dashboard responsiveness: 2 cols desktop, 2 cols tablet, 1 col mobile */
-        @media (max-width: 992px) {
-            .dashboard-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-        }
-        @media (max-width: 768px) {
             .dashboard-grid { grid-template-columns: 1fr; }
+        }
+        @media (max-width: 768px) {
+            .report-header h1 { font-size: 20px; }
+            .stats-dashboard { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .meta-section { grid-template-columns: repeat(2, minmax(0, 1fr)); }
             .dashboard-card { height: 300px; }
+            .filters { padding: 12px 14px; }
+            .test-detail { margin: 10px; }
+            .step-details { padding-left: 16px; }
         }
         `;
     }
@@ -2390,16 +2325,20 @@ class CustomReporter implements Reporter {
 
                 let groupMatch = groupAll;
                 if (!groupMatch) {
-                    const tags = row.getAttribute('data-tags') || '';
-                    groupMatch = groupFilters.some(g => tags.toLowerCase().includes(g.toLowerCase()));
+                    const rowTags = (row.getAttribute('data-tags') || '')
+                        .split(',')
+                        .map(t => t.trim().toLowerCase())
+                        .filter(Boolean);
+                    groupMatch = groupFilters.some(g => rowTags.includes(g.toLowerCase()));
                 }
 
                 const testId = row.getAttribute('data-test-id');
                 const detailRow = document.getElementById('detail-row-' + testId);
 
-                row.style.display = (statusMatch && groupMatch) ? '' : 'none';
-                if (detailRow && detailRow.style.display !== 'none') {
-                    detailRow.style.display = (statusMatch && groupMatch) ? 'table-row' : 'none';
+                const visible = statusMatch && groupMatch;
+                row.style.display = visible ? '' : 'none';
+                if (detailRow && !visible) {
+                    detailRow.style.display = 'none';
                 }
             });
         }

@@ -8,3 +8,8 @@
 ## Communication
 
 - After making filesystem/structure changes, wants a concise summary: show the resulting directory tree and explicitly identify which files were newly created vs. updated. Confidence: 0.6
+
+## Reporting & visual output
+
+- Wants generated report/dashboard artifacts (e.g. test reports) to look polished and "classy" — neat, professional visual design — while still including all required information. Confidence: 0.6
+- Wants generated artifacts to be branded with their own name ("Madhukaran Reddy"); remove third-party author credits and external promotional links from report output. Confidence: 0.65

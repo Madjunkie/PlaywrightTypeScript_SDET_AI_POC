@@ -158,6 +158,18 @@ class CustomReporter implements Reporter {
         return stripped || title;
     }
 
+    private getSuiteName(test: TestData): string {
+        if (test.describePath.length > 0) {
+            return test.describePath.join(' › ');
+        }
+        const base = test.fileName
+            .replace(/\.spec\.tsx?$/i, '')
+            .replace(/[-_]+/g, ' ')
+            .trim();
+        if (!base) return '—';
+        return base.replace(/\b\w/g, (char) => char.toUpperCase());
+    }
+
     onBegin(config: FullConfig, suite: Suite): void {
         const now = new Date();
         this.runId = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
@@ -1384,7 +1396,7 @@ class CustomReporter implements Reporter {
                         : 'Skipped';
             const duration = isRunning ? '—' : this.formatDuration(test.duration);
             const tagsData = this.escapeHtml(test.tags.join(',').toLowerCase());
-            const suiteName = test.describePath.join(' › ') || '—';
+            const suiteName = this.getSuiteName(test);
             const retriesCell = test.retry > 0
                 ? `<span class="retry-badge">${test.retry}</span>`
                 : '<span class="retry-zero">0</span>';

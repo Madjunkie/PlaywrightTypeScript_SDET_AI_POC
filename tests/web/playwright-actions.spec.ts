@@ -86,7 +86,7 @@ test.describe('PlaywrightActions wrappers validation', () => {
         await page.setContent(SANDBOX_HTML);
     });
 
-    test('Locator interaction wrappers test @master @sanity @web', async ({ page, actions }) => {
+    test('Locator interaction wrappers test', async ({ page, actions }) => {
         const usernameInput = page.locator('#username');
         const termsCheckbox = page.locator('#terms');
         const countrySelect = page.locator('#country');
@@ -151,7 +151,7 @@ test.describe('PlaywrightActions wrappers validation', () => {
         expect(await readEvents(page)).toContain('dispatch-click');
     });
 
-    test('Keyboard wrapper test @master @sanity @web', async ({ page, actions }) => {
+    test('Keyboard wrapper test', async ({ page, actions }) => {
         const usernameInput = page.locator('#username');
 
         await actions.focus(usernameInput);
@@ -171,7 +171,7 @@ test.describe('PlaywrightActions wrappers validation', () => {
         expect(events).toContain('keyup:Shift');
     });
 
-    test('Mouse wrapper test @master @sanity @web', async ({ page, actions }) => {
+    test('Mouse wrapper test', async ({ page, actions }) => {
         const clickButton = page.locator('#click-btn');
         const dblClickButton = page.locator('#dblclick-btn');
         const mouseArea = page.locator('#mouse-area');
@@ -196,7 +196,7 @@ test.describe('PlaywrightActions wrappers validation', () => {
         expect(await readEvents(page)).toContain('wheel:120');
     });
 
-    test('Drag-and-drop and file upload wrapper test @master @sanity @web', async ({ page, actions }) => {
+    test('Drag-and-drop and file upload wrapper test', async ({ page, actions }) => {
         const draggable = page.locator('#draggable');
         const dropZone = page.locator('#drop-zone');
         const uploadInput = page.locator('#upload');
@@ -218,7 +218,7 @@ test.describe('PlaywrightActions wrappers validation', () => {
         expect(uploadedFile?.type).toBe('text/plain');
     });
 
-    test('Navigation and synchronization wrapper test @master @sanity @web', async ({ page, actions }) => {
+    test('Navigation and synchronization wrapper test', async ({ page, actions }) => {
         const heading = page.locator('h1');
 
         await actions.navigateTo('data:text/html,<h1>First page</h1>');

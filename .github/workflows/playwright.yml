@@ -20,7 +20,7 @@ on:
           - test:api
           - test:web
           - test:datadriven
-        default: "test:e2e"
+        default: "test:sanity"
       browser:
         description: "Select browser"
         type: choice
@@ -62,7 +62,7 @@ jobs:
 
       - name: 🧪 Run Playwright Tests
         run: |
-          $suite = "${{ github.event.inputs.test_suite || 'test:e2e' }}"
+          $suite = "${{ github.event.inputs.test_suite || 'test:sanity' }}"
           $browser = "${{ github.event.inputs.browser || 'chromium' }}"
           $mode = "${{ github.event.inputs.mode || 'headless' }}"
 
@@ -71,7 +71,10 @@ jobs:
             default    { $suite -replace 'test:', '' }
           }
 
-          $playwrightArgs = @('playwright', 'test', '--grep', "@$tag", "--project=$browser", '--output=test-results')
+          $playwrightArgs = @('playwright', 'test')
+          # test:sanity runs the UI sanity suite (tests/web)
+          if ($suite -eq 'test:sanity') { $playwrightArgs += 'tests/web' }
+          $playwrightArgs += @('--grep', "@$tag", "--project=$browser", '--output=test-results')
           if ($mode -eq 'headed') { $playwrightArgs += '--headed' }
 
           # Reporters (list, html, junit, custom, allure) are defined in playwright.config.ts

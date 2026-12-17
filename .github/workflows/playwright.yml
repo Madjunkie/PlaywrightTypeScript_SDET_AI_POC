@@ -69,10 +69,11 @@ jobs:
 
       - name: 🎭 Install Playwright Browser (Cache Miss)
         if: steps.playwright-cache.outputs.cache-hit != 'true'
-        run: npx playwright install --with-deps ${{ github.event.inputs.browser || 'chromium' }}
+        # Windows runners already include OS dependencies; --with-deps is only needed on Linux
+        run: npx playwright install ${{ github.event.inputs.browser || 'chromium' }}
 
-      - name: 🎭 Install System Dependencies (Cache Hit)
-        if: steps.playwright-cache.outputs.cache-hit == 'true'
+      - name: 🎭 Install System Dependencies (Cache Hit, Linux)
+        if: steps.playwright-cache.outputs.cache-hit == 'true' && runner.os == 'Linux'
         run: npx playwright install-deps ${{ github.event.inputs.browser || 'chromium' }}
 
       - name: ⚙️ Create .env File
